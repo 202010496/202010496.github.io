@@ -1,5 +1,5 @@
 /*
- * 안산 화장실 맵 — 저장소 어댑터 (storage.js)
+ * 화장실 맵 — 저장소 어댑터 (storage.js)
  * ---------------------------------------------------------------------------
  * config.js 의 SUPABASE_URL / SUPABASE_ANON_KEY 가 비어 있으면
  *   → mode: 'local'    : localStorage 에 저장 (이 브라우저에서만 보임)
@@ -24,6 +24,15 @@
   var REQUEST_TIMEOUT_MS = 12000;
   var MAX_REVIEWS_FETCH = 5000;
   var MAX_RESTROOMS_FETCH = 2000;
+  /* 전국(제주 마라도 33.11°N ~ 강원 고성 38.6°N, 신안 125.1°E ~ 독도 130.9°E) 등록 범위 — supabase_schema.sql CHECK 제약과 같습니다. */
+  var KR_LAT_MIN = 33.0;
+  var KR_LAT_MAX = 39.5;
+  var KR_LNG_MIN = 124.0;
+  var KR_LNG_MAX = 132.0;
+
+  function isInKorea(lat, lng) {
+    return lat >= KR_LAT_MIN && lat <= KR_LAT_MAX && lng >= KR_LNG_MIN && lng <= KR_LNG_MAX;
+  }
 
   function isValidHttpUrl(value) {
     try {
@@ -66,6 +75,7 @@
     if (typeof record.id !== 'string' || !record.id) return null;
     if (typeof record.name !== 'string' || !record.name.trim()) return null;
     if (lat === null || lng === null) return null;
+    if (!isInKorea(lat, lng)) return null;
     var type = cleanString(record.type, 20) || 'public';
     /* 직접 입력 유형 이름(typeLabel)은 type이 'other'일 때만 유지합니다. */
     var rawLabel = record.typeLabel !== undefined ? record.typeLabel : record.type_label;
@@ -312,6 +322,9 @@
       source: 'user',
       createdAt: new Date().toISOString()
     });
+    if (lat === null || lng === null || !isInKorea(lat, lng)) {
+      return Promise.reject(new Error('대한민국 범위(위도 33.0~39.5, 경도 124.0~132.0)의 위치만 등록할 수 있어요.'));
+    }
     if (!record) {
       return Promise.reject(new Error('화장실 이름과 위치 좌표를 확인해 주세요.'));
     }

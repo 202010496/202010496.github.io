@@ -1,5 +1,5 @@
 /*
- * 안산 화장실 맵 — app.js
+ * 화장실 맵 — app.js
  * ---------------------------------------------------------------------------
  * · 지도: Leaflet + OpenStreetMap (커스텀 원형 점수 핀)
  * · 데이터: seed-data.js(초기 등록 15곳) + storage.js(localStorage 또는 Supabase REST)
@@ -1172,9 +1172,7 @@
   var PLACE_SEARCH = {
     debounceMs: 450,
     minChars: 2,
-    maxResults: 8,
-    radiusKm: 30,
-    center: { lat: 37.315, lng: 126.835 },
+    maxResults: 10,
     zoom: 12,
     photonUrl: 'https://photon.komoot.io/api/',
     nominatimUrl: 'https://nominatim.openstreetmap.org/search',
@@ -1187,6 +1185,26 @@
     timer: null
   };
 
+  /* 등록·장소 검색 좌표 범위 (전국 · 제주 마라도 33.11°N 포함) — supabase_schema.sql과 같습니다. */
+  var KR_BOUNDS = { latMin: 33.0, latMax: 39.5, lngMin: 124.0, lngMax: 132.0 };
+
+  function isInKorea(lat, lng) {
+    return isFinite(lat) && isFinite(lng) &&
+      lat >= KR_BOUNDS.latMin && lat <= KR_BOUNDS.latMax &&
+      lng >= KR_BOUNDS.lngMin && lng <= KR_BOUNDS.lngMax;
+  }
+
+  /* 장소 검색 거리 기준: 내 위치 → 현재 지도 중심 → 기본 중심 순 */
+  function placeSearchCenter() {
+    if (state.userLocation) return { lat: state.userLocation.lat, lng: state.userLocation.lng };
+    if (map) {
+      var c = map.getCenter();
+      return { lat: c.lat, lng: c.lng };
+    }
+    var d = (Array.isArray(CFG.DEFAULT_CENTER) && CFG.DEFAULT_CENTER.length === 2) ? CFG.DEFAULT_CENTER : [37.3155, 126.8335];
+    return { lat: d[0], lng: d[1] };
+  }
+
   var placeMarker = null;
   var placePopup = null;
 
@@ -1196,7 +1214,7 @@
     bar: 'cafe', pub: 'cafe', biergarten: 'cafe',
     department_store: 'mall', mall: 'mall', supermarket: 'mall', wholesale: 'mall',
     train_station: 'station', station: 'station', halt: 'station', tram_stop: 'station', subway_entrance: 'station',
-    bus_station: 'station', ferry_terminal: 'station',
+    bus_station: 'station', ferry_terminal: 'station', aerodrome: 'station',
     park: 'park', garden: 'park', playground: 'park', recreation_ground: 'park', pitch: 'park', dog_park: 'park',
     nature_reserve: 'park', wood: 'park', meadow: 'park',
     townhall: 'gov', library: 'gov', school: 'gov', university: 'gov', college: 'gov', kindergarten: 'gov',
@@ -1213,7 +1231,8 @@
     fitness_centre: '헬스장', gym: '헬스장', sports_centre: '체육시설', stadium: '경기장',
     fuel: '주유소', parking: '주차장', bank: '은행', atm: 'ATM',
     place_of_worship: '종교시설', office: '사무실', convenience: '편의점', hairdresser: '미용실',
-    launderette: '빨래방', dry_cleaning: '세탁소', kindergarten_ground: '유치원', playground_ground: '놀이터'
+    launderette: '빨래방', dry_cleaning: '세탁소', kindergarten_ground: '유치원', playground_ground: '놀이터',
+    information: '안내소'
   };
 
   /* 검색 결과에서 뺄 종류(정류장·교차로 같은 길찾기 보조 요소) */
@@ -1355,13 +1374,15 @@
     });
   }
 
-  function fetchPhotonPlaces(query) {
+  function fetchPhotonPlaces(query, center) {
     /* Photon은 브라우저의 Accept-Language에 따라 영문 지명을 돌려주므로, OSM 원문(한국어)
-       이름을 받도록 lang=default를 명시합니다. */
+       이름을 받도록 lang=default를 명시합니다. lat/lon은 전국 결과를 현재 지도 중심·내 위치
+       가까운 순으로 정렬하기 위한 위치 편향값입니다. */
+    var bias = center || placeSearchCenter();
     var url = PLACE_SEARCH.photonUrl +
       '?q=' + encodeURIComponent(query) +
-      '&lat=' + PLACE_SEARCH.center.lat + '&lon=' + PLACE_SEARCH.center.lng +
-      '&limit=12&zoom=' + PLACE_SEARCH.zoom + '&lang=default';
+      '&lat=' + bias.lat.toFixed(4) + '&lon=' + bias.lng.toFixed(4) +
+      '&limit=15&zoom=' + PLACE_SEARCH.zoom + '&lang=default';
     return fetchJsonWithTimeout(url, 8000).then(function (data) {
       var feats = (data && Array.isArray(data.features)) ? data.features : [];
       return feats.map(mapPhotonFeature).filter(Boolean);
@@ -1369,10 +1390,10 @@
   }
 
   function fetchNominatimPlaces(query) {
-    /* accept-language 를 헤더가 아닌 쿼리로 넘겨 CORS 사전 요청(preflight)을 피합니다. */
+    /* accept-language 를 헤더가 아닌 쿼리로 넘겨 CORS 사전 요청(preflight)을 피합니다.
+       countrycodes=kr 로 전국을 검색합니다. (지역 viewbox 제한 없음) */
     var url = PLACE_SEARCH.nominatimUrl +
       '?format=jsonv2&addressdetails=1&countrycodes=kr&limit=10' +
-      '&viewbox=126.70,37.42,126.98,37.22&bounded=1' +
       '&accept-language=ko&q=' + encodeURIComponent(query);
     return fetchJsonWithTimeout(url, 8000).then(function (data) {
       return (Array.isArray(data) ? data : []).map(mapNominatimResult).filter(Boolean);
@@ -1398,32 +1419,58 @@
     return norm(place.name) + '|' + place.lat.toFixed(3) + ',' + place.lng.toFixed(3);
   }
 
-  function rankPlaceResults(list) {
-    var center = PLACE_SEARCH.center;
-    var out = [];
+  /* 검색어와 장소 이름이 얼마나 맞는지 봅니다.
+     이름이 검색어를 포함하거나(예: '강남역' → '강남역 라면집'), 검색어 글자가 모두 이름에 있으면
+     (예: '제주공항' → '제주국제공항') 관련 결과로 봅니다.
+     이름만 보고 판단하므로 특정 지역(안산)에 치우치지 않습니다. */
+  function isRelevantPlace(place, query) {
+    var n = norm(place.name);
+    var tokens = String(query || '').split(/\s+/).map(function (t) { return norm(t); })
+      .filter(function (t) { return t.length >= 2; });
+    var k = tokens.join('');
+    if (!k) return true;
+    if (n.indexOf(k) !== -1) return true;
+    var seen = {};
+    var allChars = true;
+    for (var i = 0; i < k.length; i++) {
+      var ch = k.charAt(i);
+      if (seen[ch]) continue;
+      seen[ch] = true;
+      if (n.indexOf(ch) === -1) { allChars = false; break; }
+    }
+    if (allChars) return true;
+    for (var j = 0; j < tokens.length; j++) {
+      if (n.indexOf(tokens[j]) !== -1) return true;
+    }
+    return false;
+  }
+
+  function rankPlaceResults(list, query, center) {
+    var all = [];
     list.forEach(function (p) {
+      /* 대한민국 범위 밖 장소는 결과에서 제외합니다. */
+      if (!isInKorea(p.lat, p.lng)) return;
       p.distanceKm = haversineKm(center.lat, center.lng, p.lat, p.lng);
-      if (p.distanceKm > PLACE_SEARCH.radiusKm) return;
-      /* 도로 이름(예: 인천 '안산로')에 속지 않도록 시·구·동 이름으로만 판단합니다. */
-      p.inAnsan = /안산/.test(p.city || '') || /안산/.test(p.district || '') || /안산/.test(p.area || '');
-      out.push(p);
+      all.push(p);
     });
-    out.sort(function (a, b) {
-      if (a.inAnsan !== b.inAnsan) return a.inAnsan ? -1 : 1;
+    /* 이름이 검색어와 맞는 곳을 먼저 보여 주고, 맞는 곳이 하나도 없으면 전체를 거리순으로 보여 줍니다. */
+    var relevant = all.filter(function (p) { return isRelevantPlace(p, query); });
+    var pool = relevant.length ? relevant : all;
+    pool.sort(function (a, b) {
       if (Math.abs(a.distanceKm - b.distanceKm) > 0.05) return a.distanceKm - b.distanceKm;
       return a.name.localeCompare(b.name, 'ko');
     });
-    return out.slice(0, PLACE_SEARCH.maxResults);
+    return pool.slice(0, PLACE_SEARCH.maxResults);
   }
 
-  function mergePlaceResults(lists) {
+  function mergePlaceResults(lists, query, center) {
     var seen = {};
     var merged = [];
     lists.forEach(function (list) {
       if (!Array.isArray(list)) return;
       list.forEach(function (p) {
         if (!p || PLACE_SKIP_TYPES[p.type]) return;
-        /* '안산시' 같은 넓은 행정구역 이름은 결과에서 뺍니다. */
+        /* '서울특별시' 같은 넓은 행정구역 이름은 결과에서 뺍니다. */
         if (p.kind === 'place' && /^(city|county|state|region|country|municipality)$/.test(p.type)) return;
         var key = placeResultKey(p);
         if (seen[key]) return;
@@ -1431,7 +1478,7 @@
         merged.push(p);
       });
     });
-    return rankPlaceResults(merged);
+    return rankPlaceResults(merged, query, center);
   }
 
   function cachePlaceResults(key, list) {
@@ -1504,7 +1551,8 @@
       renderAll();
       return;
     }
-    var key = norm(q);
+    var center = placeSearchCenter();
+    var key = norm(q) + '@' + center.lat.toFixed(2) + ',' + center.lng.toFixed(2);
     if (Object.prototype.hasOwnProperty.call(PLACE_SEARCH.cache, key)) {
       PLACE_SEARCH.seq += 1;
       state.placeQuery = q;
@@ -1526,12 +1574,10 @@
     removePlaceMarker();
     renderAll();
 
-    var jobs = [fetchPhotonPlaces(q).catch(function () { return null; })];
-    /* "안산"이 없는 검색어는 "안산 + 검색어"도 함께 조회해 안산 주변 결과를 보강 */
-    if (!/안산/.test(q)) {
-      jobs.push(fetchPhotonPlaces('안산 ' + q).catch(function () { return null; }));
-    }
-    jobs.push(queueNominatim(q).catch(function () { return null; }));
+    var jobs = [
+      fetchPhotonPlaces(q, center).catch(function () { return null; }),
+      queueNominatim(q).catch(function () { return null; })
+    ];
 
     Promise.all(jobs).then(function (results) {
       if (seq !== PLACE_SEARCH.seq) return;
@@ -1542,7 +1588,7 @@
         renderAll();
         return;
       }
-      var merged = mergePlaceResults(results);
+      var merged = mergePlaceResults(results, q, center);
       cachePlaceResults(key, merged);
       state.placeStatus = 'done';
       state.placeResults = merged;
@@ -1628,7 +1674,7 @@
     var wrap = el('section', { class: 'place-section', attrs: { 'aria-label': '지도에서 찾은 장소' } });
     wrap.appendChild(el('div', { class: 'place-head' },
       el('span', { class: 'place-title', text: '🧭 지도에서 찾은 장소' }),
-      el('span', { class: 'place-source', text: 'OpenStreetMap 검색' })
+      el('span', { class: 'place-source', text: 'OpenStreetMap 검색 · 거리순' })
     ));
 
     if (state.placeStatus === 'loading') {
@@ -1658,7 +1704,7 @@
 
     if (!state.placeResults.length) {
       wrap.appendChild(el('div', { class: 'place-empty',
-        text: '“' + query + '”에 대한 장소를 찾지 못했어요. 다른 이름(예: 안산 ' + query + ')으로 찾아보세요.'
+        text: '“' + query + '”에 대한 장소를 찾지 못했어요. 다른 이름(예: 강남역, 스타벅스)으로 찾아보세요.'
       }));
       return wrap;
     }
@@ -1846,7 +1892,7 @@
     });
 
     /* 입력 */
-    var nickInput = el('input', { type: 'text', class: 'form-input', maxLength: 16, placeholder: '예: 고잔동 주민 (비우면 익명)', autocomplete: 'off' });
+    var nickInput = el('input', { type: 'text', class: 'form-input', maxLength: 16, placeholder: '예: 역삼동 주민 (비우면 익명)', autocomplete: 'off' });
     var commentInput = el('textarea', { class: 'form-textarea', maxLength: 200, placeholder: '예: 깨끗하고 냄새가 없어요. 비데도 있어요.', rows: 3 });
     var commentCount = el('p', { class: 'char-count', text: '0 / 200' });
     commentInput.addEventListener('input', function () {
@@ -1946,8 +1992,8 @@
     var prefill = (coords && coords.prefill && typeof coords.prefill === 'object') ? coords.prefill : null;
 
     var nameInput = el('input', { type: 'text', class: 'form-input', maxLength: 40, placeholder: '예: OO상가 2층 화장실', autocomplete: 'off' });
-    var areaInput = el('input', { type: 'text', class: 'form-input', maxLength: 20, placeholder: '예: 고잔동', autocomplete: 'off' });
-    var addressInput = el('input', { type: 'text', class: 'form-input', maxLength: 80, placeholder: '예: 경기 안산시 단원구 중앙대로 000', autocomplete: 'off' });
+    var areaInput = el('input', { type: 'text', class: 'form-input', maxLength: 20, placeholder: '예: 역삼동', autocomplete: 'off' });
+    var addressInput = el('input', { type: 'text', class: 'form-input', maxLength: 80, placeholder: '예: 서울 강남구 테헤란로 000', autocomplete: 'off' });
     var memoInput = el('input', { type: 'text', class: 'form-input', maxLength: 60, placeholder: '예: 2층 엘리베이터 옆', autocomplete: 'off' });
     var typeSelect = el('select', { class: 'form-select' });
     TYPE_OPTIONS.forEach(function (opt) {
@@ -2178,7 +2224,7 @@
     var content = el('div', null,
       el('div', { class: 'info-section' },
         el('h3', { text: '이 사이트는?' }),
-        el('p', { text: '안산 상가·공중화장실의 청결도를 지도에서 확인하고, 다녀온 사람들이 직접 리뷰를 남기는 커뮤니티 지도예요. 카공하러 갈 곳을 고르거나 갑자기 화장실이 급할 때 도움이 되도록 만들었어요.' })
+        el('p', { text: '전국 상가·공중화장실의 청결도를 지도에서 확인하고, 다녀온 사람들이 직접 리뷰를 남기는 커뮤니티 지도예요. 카공하러 갈 곳을 고르거나 갑자기 화장실이 급할 때 도움이 되도록 만들었어요.' })
       ),
       el('div', { class: 'info-section' },
         el('h3', { text: '핀 색상 기준 (리뷰 평균 청결도, 5점 만점)' }),
@@ -2193,7 +2239,9 @@
       el('div', { class: 'info-section' },
         el('h3', { text: '초기 등록 위치 안내' }),
         el('p', { text: '처음부터 지도에 떠 있는 15곳은 ' + (SEED_META.lookedUpAt || '2026-12-25') + '에 Kakao Map·Google Maps 검색(maps places / maps geocode)으로 확인한 실제 위치·주소예요. 실제 이용자 리뷰가 아니거나 확인되지 않은 청결도를 넣지 않았기 때문에 모두 "초기 등록 · 미평가"로 시작합니다.' }),
-        el('p', { text: '초기 등록 위치의 출입 방식은 확인된 곳(공중화장실 3곳)만 "자유 개방"으로 표시했고 나머지는 "출입 정보 미확인"이에요. 방문해 보신 분의 리뷰로 채워집니다.' })
+        el('p', { text: '초기 등록 위치의 출입 방식은 확인된 곳(공중화장실 3곳)만 "자유 개방"으로 표시했고 나머지는 "출입 정보 미확인"이에요. 방문해 보신 분의 리뷰로 채워집니다.' }),
+        el('p', { text: '초기 등록 15곳은 모두 경기 안산시(중앙역·고잔역 주변)에 있어요. 다른 지역 화장실은 검색창에 장소명을 입력해 “지도에서 찾은 장소”를 고르거나, 지도를 옮겨 [＋ 화장실 추가]로 등록하면 전국 어디든 표시됩니다.' }),
+        el('p', { text: '지도 오른쪽 [◎ 내 위치] 버튼을 누르면 전국 어디서나 내 주변으로 바로 이동하고 “가까운 순” 정렬을 쓸 수 있어요. 검색창에 장소명을 입력하면 OpenStreetMap으로 전국 장소를 찾아 내 위치(없으면 현재 지도 중심)에서 가까운 순으로 보여 줍니다.' })
       ),
       el('div', { class: 'info-section' },
         el('h3', { text: '저장 방식' }),
@@ -2375,6 +2423,10 @@
         return;
       }
       var p = tempMarker.getLatLng();
+      if (!isInKorea(p.lat, p.lng)) {
+        toast('대한민국 범위의 위치만 등록할 수 있어요. 지도를 옮겨 다시 선택해 주세요.', 'warn', 4200);
+        return;
+      }
       openAddRestroomModal({ lat: p.lat, lng: p.lng });
     });
     dom.pickCancel.addEventListener('click', function () {
@@ -2471,7 +2523,7 @@
     cacheDom();
     if (CFG.APP_NAME) {
       dom.brandTitle.textContent = CFG.APP_NAME;
-      document.title = CFG.APP_NAME + ' — 깨끗한 화장실 찾기';
+      document.title = CFG.APP_NAME + ' — 전국 깨끗한 화장실 찾기';
     }
 
     renderModeBadge();

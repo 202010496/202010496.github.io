@@ -1,5 +1,5 @@
 -- ============================================================================
--- 안산 화장실 맵 — Supabase 스키마 (PostgreSQL)
+-- 화장실 맵 — Supabase 스키마 (PostgreSQL)
 -- ----------------------------------------------------------------------------
 -- 사용 방법
 --   1. Supabase 무료 프로젝트를 만듭니다.
@@ -17,6 +17,7 @@
 -- 참고
 --   · 초기 시드 15곳(seed-...)은 앱의 seed-data.js 에 들어 있으며 이 테이블에는 저장하지 않습니다.
 --   · 그래서 reviews.restroom_id 는 외래키 대신 인덱스만 둡니다. (seed 위치에도 리뷰를 달 수 있게)
+--   · 좌표 범위는 전국(제주 마라도 33.11°N 포함): lat 33.0~39.5, lng 124.0~132.0
 --   · 공개 익명 쓰기이므로 스팸·욕설은 운영자가 Supabase 콘솔에서 직접 지워야 합니다.
 -- ============================================================================
 
@@ -35,7 +36,7 @@ create table if not exists public.restrooms (
                      constraint restrooms_type_label_check check (char_length(type_label) <= 20),
   access           text not null default 'unknown'
                      check (access in ('open', 'password', 'guest', 'unknown')),
-  lat              double precision not null check (lat between 34.0 and 39.5),
+  lat              double precision not null check (lat between 33.0 and 39.5),
   lng              double precision not null check (lng between 124.0 and 132.0),
   source           text not null default 'user' check (char_length(source) <= 30),
   source_place_id  text not null default '' check (char_length(source_place_id) <= 80),
@@ -115,7 +116,7 @@ create policy "restrooms_public_insert"
     and char_length(type_label) <= 20
     and (type <> 'other' or char_length(btrim(type_label)) >= 1)
     and access in ('open', 'password', 'guest', 'unknown')
-    and lat between 34.0 and 39.5
+    and lat between 33.0 and 39.5
     and lng between 124.0 and 132.0
     and source = 'user'
   );
@@ -209,7 +210,41 @@ create policy restrooms_public_insert
     and char_length(type_label) <= 20
     and (type <> 'other' or char_length(btrim(type_label)) >= 1)
     and access in ('open', 'password', 'guest', 'unknown')
-    and lat between 34.0 and 39.5
+    and lat between 33.0 and 39.5
+    and lng between 124.0 and 132.0
+    and source = 'user'
+  );
+
+-- ============================================================================
+-- 8) 기존 DB 업데이트 (2026-12-25 · 전국 확장: 위도 하한 34.0 → 33.0)
+-- ----------------------------------------------------------------------------
+-- 제주도 남단(마라도 약 33.11°N)까지 등록할 수 있도록 위도 CHECK 제약과 INSERT
+-- 정책의 lat 범위를 33.0~39.5로 넓힙니다. 여러 번 실행해도 결과가 같습니다(멱등).
+-- ============================================================================
+
+-- 8-1) 테이블 CHECK 제약 교체 (PostgreSQL 자동 생성 이름: restrooms_lat_check)
+alter table public.restrooms drop constraint if exists restrooms_lat_check;
+alter table public.restrooms
+  add constraint restrooms_lat_check
+  check (lat between 33.0 and 39.5);
+
+-- 8-2) INSERT 정책 교체 (lat 하한 33.0)
+drop policy if exists restrooms_public_insert on public.restrooms;
+create policy restrooms_public_insert
+  on public.restrooms
+  for insert
+  to anon, authenticated
+  with check (
+    id ~ '^r-[a-z0-9]+-[a-z0-9]+$'
+    and char_length(btrim(name)) between 1 and 60
+    and char_length(area) <= 30
+    and char_length(address) <= 120
+    and char_length(memo) <= 80
+    and type in ('public', 'gov', 'station', 'park', 'mall', 'retail', 'cafe', 'other')
+    and char_length(type_label) <= 20
+    and (type <> 'other' or char_length(btrim(type_label)) >= 1)
+    and access in ('open', 'password', 'guest', 'unknown')
+    and lat between 33.0 and 39.5
     and lng between 124.0 and 132.0
     and source = 'user'
   );

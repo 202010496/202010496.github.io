@@ -1,5 +1,5 @@
 /* ==========================================================================
-   안산 화장실 맵 — styles.css
+   화장실 맵 — styles.css
    모바일 우선. 데스크톱(>880px): 좌측 리스트 패널 + 우측 전체 지도
    모바일(<=880px): 전체 지도 + 하단 드로어(접힘/펼침)
    ========================================================================== */
@@ -156,6 +156,8 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 }
 
 .search-row { display: flex; gap: 8px; }
+.search-hint { margin: 6px 2px 0; font-size: 11.5px; line-height: 1.35; color: var(--muted); }
+.search-hint strong { font-weight: 700; color: var(--ink-soft); }
 
 .search-box {
   position: relative;

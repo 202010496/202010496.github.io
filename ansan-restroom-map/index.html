@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>안산 화장실 맵 — 깨끗한 화장실 찾기</title>
-  <meta name="description" content="안산 상가·공중화장실의 청결도와 리뷰를 지도에서 확인하고 직접 남기는 커뮤니티 지도. 급똥 긴급 모드, 카공 추천 필터 지원.">
+  <title>화장실 맵 — 전국 깨끗한 화장실 찾기</title>
+  <meta name="description" content="전국 상가·공중화장실의 청결도와 리뷰를 지도에서 확인하고 직접 남기는 커뮤니티 지도. 급똥 긴급 모드, 카공 추천 필터 지원.">
   <meta name="theme-color" content="#0f9d8a">
-  <meta property="og:title" content="안산 화장실 맵">
-  <meta property="og:description" content="안산 상가·공중화장실의 청결도를 지도에서 확인하고 리뷰를 남겨 보세요.">
+  <meta property="og:title" content="화장실 맵">
+  <meta property="og:description" content="전국 상가·공중화장실의 청결도를 지도에서 확인하고 리뷰를 남겨 보세요.">
   <meta property="og:type" content="website">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f9d8a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%9A%BB%3C/text%3E%3C/svg%3E">
 
@@ -29,8 +29,8 @@
       <div class="brand">
         <span class="brand-icon" aria-hidden="true">🚻</span>
         <div class="brand-text">
-          <h1 id="brandTitle">안산 화장실 맵</h1>
-          <p>깨끗한 칸 찾는 지도</p>
+          <h1 id="brandTitle">화장실 맵</h1>
+          <p>전국 깨끗한 칸 찾는 지도</p>
         </div>
       </div>
       <div class="topbar-actions">
@@ -54,10 +54,11 @@
           <div class="search-row">
             <div class="search-box">
               <span class="search-icon" aria-hidden="true">🔍</span>
-              <input id="searchInput" type="search" placeholder="장소명·동네·태그 검색 (예: 비데, 고잔동)" autocomplete="off" enterkeyhint="search" aria-label="장소명, 동네, 태그 검색">
+              <input id="searchInput" type="search" placeholder="장소명·동네·태그 검색 (예: 비데, 강남역, 스타벅스)" autocomplete="off" enterkeyhint="search" aria-label="장소명, 동네, 태그 검색">
               <button id="searchClear" class="search-clear" type="button" aria-label="검색어 지우기" hidden>✕</button>
             </div>
           </div>
+          <p class="search-hint" id="searchHint">전국 어디든 장소명으로 찾고, 지도 오른쪽 <strong>◎ 내 위치</strong> 버튼으로 내 주변을 바로 볼 수 있어요.</p>
 
           <div class="chips" id="filterChips" role="group" aria-label="빠른 필터">
             <button class="chip chip--urgent" type="button" data-filter="urgent" aria-pressed="false">🚨 급똥 긴급</button>
@@ -93,7 +94,7 @@
       </aside>
 
       <!-- 지도 -->
-      <section id="mapWrap" class="map-wrap" aria-label="안산 화장실 지도">
+      <section id="mapWrap" class="map-wrap" aria-label="전국 화장실 지도">
         <div id="map"></div>
 
         <div id="mapFallback" class="map-fallback" hidden>

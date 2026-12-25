@@ -1,9 +1,11 @@
-# 🚻 안산 화장실 맵
+# 🚻 화장실 맵
 
-안산 상가·공중화장실의 **청결도와 리뷰를 지도 위에서 확인하고 직접 남기는** 정적 웹앱입니다.
+전국 상가·공중화장실의 **청결도와 리뷰를 지도 위에서 확인하고 직접 남기는** 정적 웹앱입니다.
 빌드 도구 없이 `index.html`을 그대로 열거나 GitHub Pages에 올리면 바로 동작하고, 원하면 Supabase 무료 프로젝트와 연결해 **모든 방문자가 같은 리뷰를 공유**하게 만들 수 있습니다.
 
+- 서비스 주소: <https://202010496.github.io/ansan-restroom-map/> (URL 경로는 안산 전용 시절 그대로 `ansan-restroom-map/`을 유지)
 - 지도: Leaflet + OpenStreetMap 타일 (API 키 불필요)
+- 범위: 전국 — 이름·주소·태그 검색과 OpenStreetMap 장소 검색이 전국을 대상으로 동작하고, 지도를 옮겨 전국 어디든 화장실을 등록할 수 있습니다. (초기 등록 15곳은 경기 안산시에 모여 있습니다)
 - 저장: 기본 `localStorage` → `config.js`에 Supabase URL/anon key를 넣으면 자동으로 공유 DB 모드
 - 디자인: 모바일 우선 반응형 (데스크톱 = 좌측 목록 패널 + 우측 지도 / 모바일 = 전체 지도 + 하단 드로어)
 - 브라우저 `alert` / `confirm` / `prompt` 없이 모달·토스트로만 안내
@@ -107,13 +109,13 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 | --- | --- |
 | 초기 등록 위치 15곳 | 2026-12-25 Kakao Map·Google Maps 검색(`maps places` / `maps geocode`)으로 확인한 실제 위치·주소. **리뷰·평점은 넣지 않아** 전부 회색(미평가)로 시작하고 카드·상세에 `초기 등록` 배지와 안내가 붙습니다. |
 | 핀 색상 | 평균 평점 4.0~5.0 초록(쾌적) / 2.5~3.9 노랑(보통) / 1.0~2.4 빨강(주의) / 리뷰 없음 회색(미평가). 핀 안에 평균 점수(없으면 `–`) 표시. |
-| 검색 | 장소명·동네·주소·태그(예: `비데`, `카공 추천`)·유형(기타 직접 입력 이름 포함)·출입 방식을 실시간 검색 (공백 무시, AND). 검색어를 입력하면 등록된 화장실 아래 **`지도에서 찾은 장소`** 섹션에 OpenStreetMap(Photon·Nominatim) 장소 검색 결과도 함께 표시됩니다. |
-| 지도에서 찾은 장소 | 검색어 입력 시 450ms 디바운스(Enter는 즉시 검색)로 Photon·Nominatim을 조회해 안산 주변 장소를 보여 줍니다. 결과를 누르면 지도가 그 위치로 이동(zoom 17)하며 검색 핀·팝업을 띄우고, `여기에 화장실 등록`을 누르면 장소명·주소·동네·유형이 미리 채워진 등록 모달이 열립니다. (같은 검색어는 메모리 캐시, Nominatim은 1.1초 간격으로 직렬 요청, 안산 반경 30km·안산 결과 우선) |
+| 검색 | 장소명·동네·주소·태그(예: `비데`, `카공 추천`)·유형(기타 직접 입력 이름 포함)·출입 방식을 실시간 검색 (공백 무시, AND). 전국이 대상입니다. 검색어를 입력하면 등록된 화장실 아래 **`지도에서 찾은 장소`** 섹션에 OpenStreetMap(Photon·Nominatim) 장소 검색 결과도 함께 표시됩니다. |
+| 지도에서 찾은 장소 | 검색어 입력 시 450ms 디바운스(Enter는 즉시 검색)로 Photon·Nominatim을 조회해 **전국** 장소를 최대 10개까지 보여 줍니다. 거리 표시와 정렬은 내 위치(없으면 현재 지도 중심) 기준 **거리순**입니다. 결과를 누르면 지도가 그 위치로 부드럽게 이동(`flyTo`, zoom 17)하며 검색 핀·팝업을 띄우고, `여기에 화장실 등록`을 누르면 장소명·주소·동네·유형이 미리 채워진 등록 모달이 열립니다. (같은 검색어+중심 좌표는 메모리 캐시, Nominatim은 1.1초 간격으로 직렬 요청, `countrycodes=kr` 전국 검색, 대한민국 범위 밖 결과 제외) |
 | 유형 | `공중화장실`, `공공기관`(시청·주민센터·도서관·보건소 등), `지하철·터미널`, `공원·야외시설`, `백화점·대형마트`, `상가`, `카페·음식점`, `기타 (직접 입력)` 8종 |
 | 필터 칩 | `🚨 급똥 긴급`(리뷰 있고 평균 3.5점 이상, 자유 개방·손님 전용을 먼저 정렬), `☕ 카공 추천`, `비데`, `남녀분리`, `휴지 비치`, `비밀번호 없음`, `개방형/공중` |
-| 내 위치 | GPS 위치 확인 후 지도에 파란 점 표시, `가까운 순` 정렬·카드 거리 표시, 권한 거부·실패 시 토스트 안내 |
+| 내 위치 | GPS 위치 확인 후 지도에 파란 점 표시, `가까운 순` 정렬·카드 거리 표시, 권한 거부·실패 시 토스트 안내. 첫 화면의 검색창 아래 안내와 이용 안내 모달에서 지도 오른쪽 `◎ 내 위치` 버튼으로 내 주변으로 바로 이동할 수 있음을 안내합니다. |
 | 정렬 | 평점 높은 순 / 리뷰 많은 순 / 이름순 / 가까운 순(내 위치 확인 후 활성화) |
-| 화장실 추가 | `＋ 화장실 추가` → 지도 클릭으로 위치 지정(핀 드래그 가능) → 장소명·건물/층 메모·유형·출입 방식·동네·주소 입력 후 저장. 유형에서 `기타 (직접 입력)`을 고르면 바로 아래에 유형 이름 입력칸(최대 20자)이 나타나고, 비운 채 저장하면 인라인·토스트 오류를 보여 줍니다. 다른 유형을 고르면 입력칸은 숨고 그 값은 쓰이지 않습니다. |
+| 화장실 추가 | `＋ 화장실 추가` → 지도 클릭으로 위치 지정(핀 드래그 가능) → 장소명·건물/층 메모·유형·출입 방식·동네·주소 입력 후 저장. 유형에서 `기타 (직접 입력)`을 고르면 바로 아래에 유형 이름 입력칸(최대 20자)이 나타나고, 비운 채 저장하면 인라인·토스트 오류를 보여 줍니다. 다른 유형을 고르면 입력칸은 숨고 그 값은 쓰이지 않습니다. 대한민국 범위(위도 33.0~39.5, 경도 124.0~132.0) 밖 좌표는 프런트엔드에서 거부합니다. |
 | 리뷰 작성 | 청결도 별점(1~5), 냄새(쾌적/보통/심함), 체크 태그 7종, 닉네임(기본 익명), 한줄평(200자), 비밀번호 힌트(40자) |
 | 비밀번호 힌트 안내 | 입력란 아래 "상가·매장 보안상 민감한 정보는 작성 시 주의해 주세요" 고정 안내 |
 | 저장 모드 배지 | 오른쪽 위 배지에 `로컬 저장 모드` / `실시간 공유 DB 모드` 표시. 누르면 이용 안내·색상 기준·모드 설명 |
@@ -131,9 +133,9 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 
 ---
 
-## 6. 초기 시드 15곳의 출처
+## 6. 초기 등록 15곳(경기 안산)의 출처
 
-`maps places` / `maps geocode` (Kakao Map · Google Maps)로 2026-12-25 조회했고, 좌표는 조회 결과를 그대로 옮겼습니다.
+`maps places` / `maps geocode` (Kakao Map · Google Maps)로 2026-12-25 조회했고, 좌표는 조회 결과를 그대로 옮겼습니다. 전국 서비스로 확장한 뒤에도 이 15곳은 안산에 그대로 남아 있으며, 첫 화면의 기본 중심과 초기 지도 범위는 이 15곳에 맞춰져 있습니다.
 
 | # | 이름 | 주소 | 위도, 경도 |
 | --- | --- | --- | --- |
@@ -161,11 +163,12 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 
 ## 7. 데이터 모델 요약
 
+- **restrooms**의 좌표 범위: 위도 `33.0 ~ 39.5`, 경도 `124.0 ~ 132.0` (제주 마라도 33.11°N 포함 전국). 같은 범위를 `storage.js`(로컬 저장 전에도 검증)와 `supabase_schema.sql`의 테이블 CHECK 제약·INSERT 정책에 둡니다.
 - **restrooms**: `id`, `name`, `area`, `address`, `memo`, `type(public|gov|station|park|mall|retail|cafe|other)`, `typeLabel(기타 직접 입력 이름 · 최대 20자 · type=other일 때 필수)`, `access(open|password|guest|unknown)`, `lat`, `lng`, `source`, `createdAt`
 - **reviews**: `id`, `restroomId`, `rating(1~5)`, `smell(good|ok|bad)`, `tags[]`, `nickname`, `comment`, `passwordHint`, `createdAt`
 - localStorage 키: `ansan-restroom-map:v1:restrooms`, `ansan-restroom-map:v1:reviews`
 - 초기 시드(`seed-...`)는 앱의 `seed-data.js`에 있으며, 리뷰의 `restroom_id`는 시드 ID도 받을 수 있도록 외래키 없이 인덱스만 둡니다.
-- DB에는 `type_label` 컬럼이 있으며(최대 20자, `type='other'`이면 `btrim(type_label)` 1자 이상), `storage.js`가 `typeLabel` ↔ `type_label`을 로컬·Supabase 모드 양쪽에서 변환합니다. 이미 만들어진 DB는 `supabase_schema.sql` 맨 아래 **7) 기존 DB 업데이트** SQL을 SQL Editor에서 한 번 실행하면 같은 상태가 됩니다.
+- DB에는 `type_label` 컬럼이 있으며(최대 20자, `type='other'`이면 `btrim(type_label)` 1자 이상), `storage.js`가 `typeLabel` ↔ `type_label`을 로컬·Supabase 모드 양쪽에서 변환합니다. 이미 만들어진 DB는 `supabase_schema.sql` 맨 아래 **7) 기존 DB 업데이트** / **8) 기존 DB 업데이트(전국 확장)** SQL을 SQL Editor에서 한 번 실행하면 같은 상태가 됩니다. 8)은 위도 CHECK 제약(`restrooms_lat_check`)과 INSERT 정책의 `lat` 하한을 `34.0 → 33.0`으로 넓히는 마이그레이션입니다.
 
 ---
 
@@ -184,6 +187,10 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
   - `desktop-09-add-modal.png` — 새 화장실 등록 모달 (지도에서 위치 선택 후)
   - `desktop-10-added-detail.png` — 새 화장실 등록 완료 상세
   - `desktop-11-reviews.png`, `desktop-12-reviews-real.png` — 리뷰 목록 (샘플 배지 / 실제 리뷰와 비밀번호 힌트)
+  - `desktop-13-nationwide-initial.png` — 전국 확장 후 첫 화면 (화장실 맵 · 전국 문구 · 내 위치 안내)
+  - `desktop-14-nationwide-search-gangnam.png` — `강남역` 전국 장소 검색 결과 (서울 · 거리순 · 최대 10개)
+  - `desktop-15-nationwide-place-selected.png` — `부산역` 장소 선택 → 지도 flyTo · `여기에 화장실 등록` 팝업
+  - `desktop-16-info-modal-nationwide.png` — 이용 안내 모달 (전국 문구 · 초기 15곳 안산 명시 · 내 위치 안내)
 - 모바일 (390×844, 2x)
   - `mobile-01-initial.png` — 첫 화면 (지도 + 접힌 하단 드로어)
   - `mobile-02-sample-map.png` — 샘플 모드 지도 (색상 핀)
@@ -192,6 +199,8 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
   - `mobile-05-search.png` — 검색(비데) 결과
   - `mobile-06-info.png` — 이용 안내 바텀시트
   - `mobile-07-location-denied.png` — 위치 권한 거부 시 토스트 안내
+  - `mobile-08-nationwide-initial.png` — 전국 확장 후 첫 화면 (접힌 하단 드로어 · 힌트 문구 포함)
+  - `mobile-09-nationwide-search-jeju.png` — 모바일 `제주공항` 전국 장소 검색 결과
 
 ---
 
