@@ -20,7 +20,28 @@
   var SEED_META = (window.ANSAN_SEED && window.ANSAN_SEED.meta) || {};
   var SAMPLE_RAW = (window.ANSAN_SAMPLE && Array.isArray(window.ANSAN_SAMPLE.reviews)) ? window.ANSAN_SAMPLE.reviews : [];
 
-  var TYPES = { 'public': '공중화장실', 'retail': '백화점·대형마트', 'mall': '상가', 'cafe': '카페·음식점' };
+  var TYPES = {
+    'public': '공중화장실',
+    'gov': '공공기관',
+    'station': '지하철·터미널',
+    'park': '공원·야외시설',
+    'mall': '백화점·대형마트',
+    'retail': '상가',
+    'cafe': '카페·음식점'
+  };
+  var TYPE_OTHER = 'other';
+  var TYPE_LABEL_MAX = 20;
+  /* 등록 모달의 유형 선택지 (순서 고정) — 'other'는 바로 아래 직접 입력칸과 함께 씁니다. */
+  var TYPE_OPTIONS = [
+    { value: 'public', label: '공중화장실' },
+    { value: 'gov', label: '공공기관' },
+    { value: 'station', label: '지하철·터미널' },
+    { value: 'park', label: '공원·야외시설' },
+    { value: 'mall', label: '백화점·대형마트' },
+    { value: 'retail', label: '상가' },
+    { value: 'cafe', label: '카페·음식점' },
+    { value: TYPE_OTHER, label: '기타 (직접 입력)' }
+  ];
   var ACCESS = { open: '자유 개방', password: '비밀번호', guest: '손님 전용', unknown: '출입 정보 미확인' };
   var ACCESS_BADGE = { open: 'badge-open', password: 'badge-password', guest: 'badge-guest', unknown: 'badge-unknown' };
   var SMELL = { good: '쾌적', ok: '보통', bad: '심함' };
@@ -69,7 +90,12 @@
     sheetExpanded: false,
     loading: true,
     loadError: '',
-    didFit: false
+    didFit: false,
+    placeStatus: 'idle',    // 'idle' | 'loading' | 'done' | 'error'
+    placeQuery: '',
+    placeResults: [],
+    placeError: '',
+    placeSelectedId: null
   };
 
   var sampleReviews = loadSampleReviews();
@@ -153,6 +179,16 @@
 
   function norm(value) {
     return String(value === null || value === undefined ? '' : value).toLowerCase().replace(/\s+/g, '');
+  }
+
+  /* 화장실 카드·상세·검색에 쓰는 유형 표시 이름. 'other'면 직접 입력한 이름을 그대로 보여 줍니다. */
+  function typeLabelOf(r) {
+    if (!r) return '';
+    if (r.type === TYPE_OTHER) {
+      var custom = typeof r.typeLabel === 'string' ? r.typeLabel.trim() : '';
+      return custom || '기타';
+    }
+    return TYPES[r.type] || '기타';
   }
 
   function pad2(n) { return n < 10 ? '0' + n : String(n); }
@@ -328,7 +364,8 @@
   function buildHaystack(r, s) {
     var parts = [
       r.name, r.area, r.address, r.memo,
-      TYPES[r.type] || '', r.access === 'unknown' ? '' : (ACCESS[r.access] || ''),
+      typeLabelOf(r), r.type === TYPE_OTHER ? '기타 직접입력' : '',
+      r.access === 'unknown' ? '' : (ACCESS[r.access] || ''),
       r.isSeed ? '초기등록' : '사용자등록',
       r.source === 'user' ? '사용자제보' : ''
     ];
@@ -772,8 +809,12 @@
       var desc = [];
       if (hasQuery) desc.push('검색어 "' + state.query.trim() + '"');
       keys.forEach(function (k) { desc.push(FILTER_LABELS[k] || k); });
+      var emptyDesc = desc.join(' · ') + ' — 조건을 줄이거나 다른 동네 이름으로 찾아보세요.';
+      if (placeSearchReadyToShow()) {
+        emptyDesc += ' 아래 “지도에서 찾은 장소”에서 장소를 고르면 바로 등록할 수 있어요.';
+      }
       wrap.appendChild(el('div', { class: 'empty-title', text: '조건에 맞는 화장실이 없어요' }));
-      wrap.appendChild(el('div', { class: 'empty-desc', text: desc.join(' · ') + ' — 조건을 줄이거나 다른 동네 이름으로 찾아보세요.' }));
+      wrap.appendChild(el('div', { class: 'empty-desc', text: emptyDesc }));
       wrap.appendChild(el('div', { class: 'empty-actions' },
         el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: '검색·필터 초기화', onclick: resetAllFilters })
       ));
@@ -791,7 +832,7 @@
     var selected = state.selectedId === r.id;
     var badges = el('span', { class: 'card-top' },
       el('span', { class: 'card-name', text: r.name }),
-      el('span', { class: 'badge badge-type', text: TYPES[r.type] || '기타' }),
+      el('span', { class: 'badge badge-type', text: typeLabelOf(r) }),
       r.isSeed ? el('span', { class: 'badge badge-seed', text: '초기 등록' }) : null,
       s.sampleCount > 0 ? el('span', { class: 'badge badge-sample', text: '샘플' }) : null
     );
@@ -862,6 +903,10 @@
 
     var footer = makeSeedFooterNote(list);
     if (footer) view.appendChild(footer);
+
+    /* 등록된 화장실 목록 아래: 지도(OpenStreetMap) 장소 검색 결과 */
+    var placeSection = makePlaceSearchSection();
+    if (placeSection) view.appendChild(placeSection);
   }
 
   /* ======================================================================== */
@@ -944,7 +989,7 @@
     view.appendChild(el('div', { class: 'detail-head' },
       el('h2', { class: 'detail-title', text: r.name }),
       el('div', { class: 'detail-badges' },
-        el('span', { class: 'badge badge-type', text: TYPES[r.type] || '기타' }),
+        el('span', { class: 'badge badge-type', text: typeLabelOf(r) }),
         el('span', { class: 'badge ' + (ACCESS_BADGE[r.access] || 'badge-unknown'), text: ACCESS[r.access] || '출입 정보 미확인' }),
         r.isSeed
           ? el('span', { class: 'badge badge-seed', text: '초기 등록' })
@@ -1117,6 +1162,536 @@
   }
 
   /* ======================================================================== */
+  /* 지도 장소 검색 (OpenStreetMap · Photon / Nominatim)                      */
+  /* ------------------------------------------------------------------------ */
+  /* · 등록된 화장실(filters)과 별개로, 검색어로 실제 장소를 찾아 보여 줍니다.   */
+  /* · Photon(빠른 자동완성용) + Nominatim(정확한 지명 매칭)을 함께 조회해 합칩니다.*/
+  /* · 결과는 모두 textContent/DOM API로만 그립니다.                           */
+  /* ======================================================================== */
+
+  var PLACE_SEARCH = {
+    debounceMs: 450,
+    minChars: 2,
+    maxResults: 8,
+    radiusKm: 30,
+    center: { lat: 37.315, lng: 126.835 },
+    zoom: 12,
+    photonUrl: 'https://photon.komoot.io/api/',
+    nominatimUrl: 'https://nominatim.openstreetmap.org/search',
+    nominatimMinGapMs: 1100,
+    cache: {},
+    cacheOrder: [],
+    cacheLimit: 30,
+    seq: 0,
+    lastNomAt: 0,
+    timer: null
+  };
+
+  var placeMarker = null;
+  var placePopup = null;
+
+  /* OSM 값 → 앱 유형 추정 */
+  var PLACE_TYPE_RULES = {
+    cafe: 'cafe', restaurant: 'cafe', fast_food: 'cafe', food_court: 'cafe', bakery: 'cafe', ice_cream: 'cafe',
+    bar: 'cafe', pub: 'cafe', biergarten: 'cafe',
+    department_store: 'mall', mall: 'mall', supermarket: 'mall', wholesale: 'mall',
+    train_station: 'station', station: 'station', halt: 'station', tram_stop: 'station', subway_entrance: 'station',
+    bus_station: 'station', ferry_terminal: 'station',
+    park: 'park', garden: 'park', playground: 'park', recreation_ground: 'park', pitch: 'park', dog_park: 'park',
+    nature_reserve: 'park', wood: 'park', meadow: 'park',
+    townhall: 'gov', library: 'gov', school: 'gov', university: 'gov', college: 'gov', kindergarten: 'gov',
+    post_office: 'gov', police: 'gov', fire_station: 'gov', community_centre: 'gov', social_facility: 'gov',
+    public_building: 'gov', government: 'gov', courthouse: 'gov',
+    toilets: 'public'
+  };
+
+  /* 유형 추정에 안 잡힌 장소는 '기타 (직접 입력)'의 이름으로 쓸 한국어 라벨 */
+  var PLACE_LABEL_KO = {
+    hospital: '병원', clinic: '의원', doctors: '의원', dentist: '치과', pharmacy: '약국',
+    hotel: '숙박시설', motel: '숙박시설', guest_house: '숙박시설',
+    museum: '박물관', gallery: '미술관', theatre: '극장', cinema: '영화관', attraction: '명소',
+    fitness_centre: '헬스장', gym: '헬스장', sports_centre: '체육시설', stadium: '경기장',
+    fuel: '주유소', parking: '주차장', bank: '은행', atm: 'ATM',
+    place_of_worship: '종교시설', office: '사무실', convenience: '편의점', hairdresser: '미용실',
+    launderette: '빨래방', dry_cleaning: '세탁소', kindergarten_ground: '유치원', playground_ground: '놀이터'
+  };
+
+  /* 검색 결과에서 뺄 종류(정류장·교차로 같은 길찾기 보조 요소) */
+  var PLACE_SKIP_TYPES = {
+    bus_stop: true, junction: true, traffic_signals: true, crossing: true, street_lamp: true,
+    stop: true, stop_position: true, speed_camera: true, milestone: true, guidepost: true, city_limit: true
+  };
+
+  function placeQueryText() {
+    return String(state.query || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function placeSearchReadyToShow() {
+    return placeQueryText().length >= PLACE_SEARCH.minChars;
+  }
+
+  function placeAddressText(parts) {
+    var seen = {};
+    var out = [];
+    parts.forEach(function (p) {
+      var s = typeof p === 'string' ? p.trim() : '';
+      if (!s || seen[s]) return;
+      seen[s] = true;
+      out.push(s);
+    });
+    return out.join(' ');
+  }
+
+  function mapPhotonFeature(feature) {
+    if (!feature || !feature.geometry || !Array.isArray(feature.geometry.coordinates)) return null;
+    var p = feature.properties || {};
+    var lng = Number(feature.geometry.coordinates[0]);
+    var lat = Number(feature.geometry.coordinates[1]);
+    if (!isFinite(lat) || !isFinite(lng)) return null;
+    var streetPart = p.street ? (String(p.street) + (p.housenumber ? ' ' + p.housenumber : '')) : '';
+    var name = (typeof p.name === 'string' && p.name.trim()) ? p.name.trim() : (streetPart || placeAddressText([p.city, p.locality, p.district]));
+    if (!name) return null;
+    var address = placeAddressText([p.state, p.city, p.district, p.locality, streetPart]);
+    var id = (p.osm_type && p.osm_id) ? ('osm-' + p.osm_type + p.osm_id) : ('xy-' + Math.round(lat * 100000) + '-' + Math.round(lng * 100000));
+    return {
+      id: id,
+      source: 'OpenStreetMap',
+      name: name.slice(0, 60),
+      kind: String(p.osm_key || '').toLowerCase(),
+      type: String(p.osm_value || '').toLowerCase(),
+      area: String(p.locality || p.district || '').trim(),
+      address: address,
+      lat: lat,
+      lng: lng
+    };
+  }
+
+  function mapNominatimResult(item) {
+    if (!item) return null;
+    var lat = Number(item.lat);
+    var lng = Number(item.lon);
+    if (!isFinite(lat) || !isFinite(lng)) return null;
+    var addr = item.address || {};
+    var road = addr.road ? (String(addr.road) + (addr.house_number ? ' ' + addr.house_number : '')) : '';
+    var name = (typeof item.name === 'string' && item.name.trim()) ? item.name.trim()
+      : (road || placeAddressText([addr.suburb, addr.city_district, addr.city]));
+    if (!name) return null;
+    var address = placeAddressText([
+      addr.province || addr.state, addr.city, addr.city_district || addr.county,
+      addr.suburb || addr.neighbourhood || addr.quarter || addr.village || addr.town, road
+    ]);
+    if (!address) {
+      address = String(item.display_name || '').split(', ').filter(function (part) {
+        return part && part !== '대한민국' && !/^\d{5}$/.test(part);
+      }).join(' ');
+    }
+    var id = item.osm_type && item.osm_id ? ('osm-' + item.osm_type + item.osm_id) : ('xy-' + Math.round(lat * 100000) + '-' + Math.round(lng * 100000));
+    return {
+      id: id,
+      source: 'OpenStreetMap',
+      name: name.slice(0, 60),
+      kind: String(item.category || '').toLowerCase(),
+      type: String(item.type || '').toLowerCase(),
+      area: String(addr.suburb || addr.neighbourhood || addr.quarter || addr.village || addr.town || '').trim(),
+      address: address,
+      lat: lat,
+      lng: lng
+    };
+  }
+
+  function guessTypeFromPlace(place) {
+    var kind = String((place && place.kind) || '').toLowerCase();
+    var value = String((place && place.type) || '').toLowerCase();
+    var mapped = PLACE_TYPE_RULES[value];
+    if (mapped) {
+      return {
+        type: mapped,
+        typeLabel: '',
+        access: (mapped === 'cafe' || mapped === 'mall' || mapped === 'retail') ? 'guest' : 'open'
+      };
+    }
+    if (kind === 'shop') return { type: 'retail', typeLabel: '', access: 'guest' };
+    var label = PLACE_LABEL_KO[value] || '';
+    if (!label && kind === 'building') label = '건물';
+    if (!label && kind === 'place') label = '지역';
+    if (!label && kind === 'highway') label = '도로';
+    return { type: TYPE_OTHER, typeLabel: label || '기타', access: 'open' };
+  }
+
+  function placeCategoryText(place) {
+    var guess = guessTypeFromPlace(place);
+    if (guess.type === TYPE_OTHER) return guess.typeLabel;
+    return TYPES[guess.type] || '장소';
+  }
+
+  function placeTypeIcon(place) {
+    var value = String((place && place.type) || '').toLowerCase();
+    var kind = String((place && place.kind) || '').toLowerCase();
+    if (value === 'cafe' || value === 'restaurant' || value === 'fast_food' || value === 'bakery') return '☕';
+    if (value === 'train_station' || value === 'station' || value === 'halt' || value === 'subway_entrance' || value === 'bus_station') return '🚉';
+    if (value === 'park' || value === 'garden' || value === 'playground') return '🌳';
+    if (value === 'library' || value === 'townhall' || value === 'hospital' || value === 'clinic') return '🏛️';
+    if (value === 'department_store' || value === 'supermarket' || value === 'mall' || kind === 'shop') return '🛍️';
+    return '📍';
+  }
+
+  function fetchJsonWithTimeout(url, ms) {
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = null;
+    if (controller) timer = setTimeout(function () { controller.abort(); }, ms || 8000);
+    return fetch(url, { method: 'GET', signal: controller ? controller.signal : undefined }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      if (timer) clearTimeout(timer);
+      return data;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  function fetchPhotonPlaces(query) {
+    var url = PLACE_SEARCH.photonUrl +
+      '?q=' + encodeURIComponent(query) +
+      '&lat=' + PLACE_SEARCH.center.lat + '&lon=' + PLACE_SEARCH.center.lng +
+      '&limit=12&zoom=' + PLACE_SEARCH.zoom;
+    return fetchJsonWithTimeout(url, 8000).then(function (data) {
+      var feats = (data && Array.isArray(data.features)) ? data.features : [];
+      return feats.map(mapPhotonFeature).filter(Boolean);
+    });
+  }
+
+  function fetchNominatimPlaces(query) {
+    /* accept-language 를 헤더가 아닌 쿼리로 넘겨 CORS 사전 요청(preflight)을 피합니다. */
+    var url = PLACE_SEARCH.nominatimUrl +
+      '?format=jsonv2&addressdetails=1&countrycodes=kr&limit=10' +
+      '&viewbox=126.70,37.42,126.98,37.22&bounded=1' +
+      '&accept-language=ko&q=' + encodeURIComponent(query);
+    return fetchJsonWithTimeout(url, 8000).then(function (data) {
+      return (Array.isArray(data) ? data : []).map(mapNominatimResult).filter(Boolean);
+    });
+  }
+
+  /* Nominatim은 초당 1회 권장 → 앞선 요청이 끝나고 최소 1.1초 뒤에 보내도록 직렬화 */
+  var nominatimChain = Promise.resolve();
+  function queueNominatim(query) {
+    var task = function () {
+      var wait = Math.max(0, PLACE_SEARCH.nominatimMinGapMs - (Date.now() - PLACE_SEARCH.lastNomAt));
+      return new Promise(function (resolve) { setTimeout(resolve, wait); }).then(function () {
+        PLACE_SEARCH.lastNomAt = Date.now();
+        return fetchNominatimPlaces(query);
+      });
+    };
+    var p = nominatimChain.then(task, task);
+    nominatimChain = p.then(function () {}, function () {});
+    return p;
+  }
+
+  function placeResultKey(place) {
+    return norm(place.name) + '|' + place.lat.toFixed(3) + ',' + place.lng.toFixed(3);
+  }
+
+  function rankPlaceResults(list) {
+    var center = PLACE_SEARCH.center;
+    var out = [];
+    list.forEach(function (p) {
+      p.distanceKm = haversineKm(center.lat, center.lng, p.lat, p.lng);
+      if (p.distanceKm > PLACE_SEARCH.radiusKm) return;
+      p.inAnsan = /안산/.test(p.address) || /안산/.test(p.area);
+      out.push(p);
+    });
+    out.sort(function (a, b) {
+      if (a.inAnsan !== b.inAnsan) return a.inAnsan ? -1 : 1;
+      if (Math.abs(a.distanceKm - b.distanceKm) > 0.05) return a.distanceKm - b.distanceKm;
+      return a.name.localeCompare(b.name, 'ko');
+    });
+    return out.slice(0, PLACE_SEARCH.maxResults);
+  }
+
+  function mergePlaceResults(lists) {
+    var seen = {};
+    var merged = [];
+    lists.forEach(function (list) {
+      if (!Array.isArray(list)) return;
+      list.forEach(function (p) {
+        if (!p || PLACE_SKIP_TYPES[p.type]) return;
+        var key = placeResultKey(p);
+        if (seen[key]) return;
+        seen[key] = true;
+        merged.push(p);
+      });
+    });
+    return rankPlaceResults(merged);
+  }
+
+  function cachePlaceResults(key, list) {
+    if (!Object.prototype.hasOwnProperty.call(PLACE_SEARCH.cache, key)) {
+      PLACE_SEARCH.cacheOrder.push(key);
+      while (PLACE_SEARCH.cacheOrder.length > PLACE_SEARCH.cacheLimit) {
+        var old = PLACE_SEARCH.cacheOrder.shift();
+        delete PLACE_SEARCH.cache[old];
+      }
+    }
+    PLACE_SEARCH.cache[key] = list;
+  }
+
+  function removePlaceMarker() {
+    if (placePopup && map) {
+      try { map.closePopup(placePopup); } catch (e) { /* 무시 */ }
+    }
+    if (placeMarker && map) {
+      try { map.removeLayer(placeMarker); } catch (e) { /* 무시 */ }
+    }
+    placeMarker = null;
+    placePopup = null;
+  }
+
+  function cancelPlaceSearch() {
+    if (PLACE_SEARCH.timer) {
+      clearTimeout(PLACE_SEARCH.timer);
+      PLACE_SEARCH.timer = null;
+    }
+    PLACE_SEARCH.seq += 1;
+    state.placeStatus = 'idle';
+    state.placeQuery = '';
+    state.placeResults = [];
+    state.placeError = '';
+    state.placeSelectedId = null;
+    removePlaceMarker();
+  }
+
+  function schedulePlaceSearch() {
+    if (PLACE_SEARCH.timer) {
+      clearTimeout(PLACE_SEARCH.timer);
+      PLACE_SEARCH.timer = null;
+    }
+    var q = placeQueryText();
+    if (q.length < PLACE_SEARCH.minChars) {
+      if (state.placeStatus !== 'idle' || state.placeResults.length || state.placeSelectedId) {
+        cancelPlaceSearch();
+      }
+      return;
+    }
+    if (q !== state.placeQuery) {
+      PLACE_SEARCH.seq += 1;
+      state.placeQuery = q;
+      state.placeStatus = 'loading';
+      state.placeResults = [];
+      state.placeError = '';
+      state.placeSelectedId = null;
+      removePlaceMarker();
+    }
+    PLACE_SEARCH.timer = setTimeout(function () {
+      PLACE_SEARCH.timer = null;
+      runPlaceSearch(placeQueryText());
+    }, PLACE_SEARCH.debounceMs);
+  }
+
+  function runPlaceSearch(query) {
+    var q = String(query || '').replace(/\s+/g, ' ').trim();
+    if (q.length < PLACE_SEARCH.minChars) {
+      cancelPlaceSearch();
+      renderAll();
+      return;
+    }
+    var key = norm(q);
+    if (Object.prototype.hasOwnProperty.call(PLACE_SEARCH.cache, key)) {
+      PLACE_SEARCH.seq += 1;
+      state.placeQuery = q;
+      state.placeStatus = 'done';
+      state.placeResults = PLACE_SEARCH.cache[key];
+      state.placeError = '';
+      state.placeSelectedId = null;
+      removePlaceMarker();
+      renderAll();
+      return;
+    }
+
+    var seq = ++PLACE_SEARCH.seq;
+    state.placeQuery = q;
+    state.placeStatus = 'loading';
+    state.placeError = '';
+    state.placeResults = [];
+    state.placeSelectedId = null;
+    removePlaceMarker();
+    renderAll();
+
+    var jobs = [fetchPhotonPlaces(q).catch(function () { return null; })];
+    /* "안산"이 없는 검색어는 "안산 + 검색어"도 함께 조회해 안산 주변 결과를 보강 */
+    if (!/안산/.test(q)) {
+      jobs.push(fetchPhotonPlaces('안산 ' + q).catch(function () { return null; }));
+    }
+    jobs.push(queueNominatim(q).catch(function () { return null; }));
+
+    Promise.all(jobs).then(function (results) {
+      if (seq !== PLACE_SEARCH.seq) return;
+      var anyOk = results.some(function (r) { return Array.isArray(r); });
+      if (!anyOk) {
+        state.placeStatus = 'error';
+        state.placeError = '장소 검색 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        renderAll();
+        return;
+      }
+      var merged = mergePlaceResults(results);
+      cachePlaceResults(key, merged);
+      state.placeStatus = 'done';
+      state.placeResults = merged;
+      renderAll();
+    }).catch(function () {
+      if (seq !== PLACE_SEARCH.seq) return;
+      state.placeStatus = 'error';
+      state.placeError = '장소를 검색하지 못했어요. 잠시 후 다시 시도해 주세요.';
+      renderAll();
+    });
+  }
+
+  function findPlaceResult(id) {
+    for (var i = 0; i < state.placeResults.length; i++) {
+      if (state.placeResults[i].id === id) return state.placeResults[i];
+    }
+    return null;
+  }
+
+  function showPlaceOnMap(place) {
+    if (!map || typeof window.L === 'undefined') return;
+    removePlaceMarker();
+    var latlng = [place.lat, place.lng];
+    var icon = window.L.divIcon({
+      className: 'place-pin-wrap',
+      html: '<span class="place-pin">🔍</span>',
+      iconSize: [38, 38],
+      iconAnchor: [19, 38],
+      popupAnchor: [0, -34]
+    });
+    placeMarker = window.L.marker(latlng, {
+      icon: icon, title: place.name, alt: place.name, keyboard: false, zIndexOffset: 1500
+    }).addTo(map);
+
+    var popupNode = el('div', { class: 'place-popup' },
+      el('strong', { class: 'place-popup-name', text: place.name }),
+      place.address ? el('span', { class: 'place-popup-addr', text: place.address }) : null,
+      el('button', {
+        type: 'button', class: 'btn btn-primary btn-sm place-popup-btn', text: '여기에 화장실 등록',
+        onclick: function () { addRestroomFromPlace(place); }
+      })
+    );
+    placePopup = window.L.popup({
+      closeButton: true, autoPan: true, maxWidth: 280, offset: [0, -4], className: 'place-popup-wrap'
+    }).setLatLng(latlng).setContent(popupNode);
+    map.openPopup(placePopup);
+    map.flyTo(latlng, 17, { duration: 0.7 });
+  }
+
+  function selectPlace(id) {
+    var place = findPlaceResult(id);
+    if (!place) return;
+    state.placeSelectedId = id;
+    state.view = 'list';
+    state.selectedId = null;
+    if (isMobile()) setSheetExpanded(false);
+    renderAll();
+    showPlaceOnMap(place);
+  }
+
+  function addRestroomFromPlace(place) {
+    if (!place) return;
+    var guess = guessTypeFromPlace(place);
+    if (map) { try { map.closePopup(); } catch (e) { /* 무시 */ } }
+    openAddRestroomModal({
+      lat: place.lat,
+      lng: place.lng,
+      prefill: {
+        name: place.name,
+        address: place.address,
+        area: place.area,
+        type: guess.type,
+        typeLabel: guess.typeLabel,
+        access: guess.access
+      }
+    });
+  }
+
+  function makePlaceSearchSection() {
+    var query = placeQueryText();
+    if (query.length < PLACE_SEARCH.minChars) return null;
+
+    var wrap = el('section', { class: 'place-section', attrs: { 'aria-label': '지도에서 찾은 장소' } });
+    wrap.appendChild(el('div', { class: 'place-head' },
+      el('span', { class: 'place-title', text: '🧭 지도에서 찾은 장소' }),
+      el('span', { class: 'place-source', text: 'OpenStreetMap 검색' })
+    ));
+
+    if (state.placeStatus === 'loading') {
+      wrap.appendChild(el('div', { class: 'place-status', attrs: { role: 'status' } },
+        el('span', { class: 'place-spinner', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { text: '“' + query + '” 주변 장소를 찾고 있어요…' })
+      ));
+      return wrap;
+    }
+
+    if (state.placeStatus === 'error') {
+      wrap.appendChild(el('div', { class: 'place-empty', attrs: { role: 'alert' } },
+        el('span', { text: state.placeError || '장소를 검색하지 못했어요.' }),
+        ' ',
+        el('button', { type: 'button', class: 'btn-link place-retry', text: '다시 찾기', onclick: function () { runPlaceSearch(placeQueryText()); } })
+      ));
+      return wrap;
+    }
+
+    if (state.placeStatus !== 'done') {
+      wrap.appendChild(el('div', { class: 'place-status', attrs: { role: 'status' } },
+        el('span', { class: 'place-spinner', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { text: '“' + query + '” 주변 장소를 찾고 있어요…' })
+      ));
+      return wrap;
+    }
+
+    if (!state.placeResults.length) {
+      wrap.appendChild(el('div', { class: 'place-empty',
+        text: '“' + query + '”에 대한 장소를 찾지 못했어요. 다른 이름(예: 안산 ' + query + ')으로 찾아보세요.'
+      }));
+      return wrap;
+    }
+
+    state.placeResults.forEach(function (place) {
+      var selected = state.placeSelectedId === place.id;
+      var item = el('div', { class: 'place-item' + (selected ? ' is-selected' : '') });
+
+      item.appendChild(el('button', {
+        type: 'button', class: 'place-card',
+        attrs: { 'aria-pressed': selected ? 'true' : 'false' },
+        onclick: function () { selectPlace(place.id); }
+      },
+        el('span', { class: 'place-icon', text: placeTypeIcon(place), attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'place-main' },
+          el('span', { class: 'place-name-row' },
+            el('span', { class: 'place-name', text: place.name }),
+            el('span', { class: 'place-cat', text: placeCategoryText(place) })
+          ),
+          place.address ? el('span', { class: 'place-addr', text: place.address }) : null
+        ),
+        el('span', { class: 'place-dist', text: fmtDistance(place.distanceKm) })
+      ));
+
+      if (selected) {
+        item.appendChild(el('div', { class: 'place-actions' },
+          el('span', { class: 'place-selected-note', text: '지도에 표시했어요. 이 위치에 화장실을 등록할까요?' }),
+          el('button', {
+            type: 'button', class: 'btn btn-primary btn-sm place-register', text: '여기에 화장실 등록',
+            onclick: function () { addRestroomFromPlace(place); }
+          })
+        ));
+      }
+
+      wrap.appendChild(item);
+    });
+
+    wrap.appendChild(el('p', { class: 'place-note', text: '장소 검색 결과는 OpenStreetMap 데이터예요. 실제 영업·개방 여부는 현장에서 확인해 주세요.' }));
+    return wrap;
+  }
+
+  /* ======================================================================== */
   /* 렌더링: 전체                                                             */
   /* ======================================================================== */
 
@@ -1152,6 +1727,7 @@
     dom.searchInput.value = '';
     state.view = 'list';
     state.selectedId = null;
+    cancelPlaceSearch();
     renderAll();
   }
 
@@ -1358,22 +1934,53 @@
   function openAddRestroomModal(coords) {
     var lat = coords.lat;
     var lng = coords.lng;
+    var prefill = (coords && coords.prefill && typeof coords.prefill === 'object') ? coords.prefill : null;
 
     var nameInput = el('input', { type: 'text', class: 'form-input', maxLength: 40, placeholder: '예: OO상가 2층 화장실', autocomplete: 'off' });
     var areaInput = el('input', { type: 'text', class: 'form-input', maxLength: 20, placeholder: '예: 고잔동', autocomplete: 'off' });
     var addressInput = el('input', { type: 'text', class: 'form-input', maxLength: 80, placeholder: '예: 경기 안산시 단원구 중앙대로 000', autocomplete: 'off' });
     var memoInput = el('input', { type: 'text', class: 'form-input', maxLength: 60, placeholder: '예: 2층 엘리베이터 옆', autocomplete: 'off' });
-    var typeSelect = el('select', { class: 'form-select' },
-      el('option', { value: 'public', text: '공중화장실' }),
-      el('option', { value: 'retail', text: '백화점·대형마트' }),
-      el('option', { value: 'mall', text: '상가' }),
-      el('option', { value: 'cafe', text: '카페·음식점' })
-    );
+    var typeSelect = el('select', { class: 'form-select' });
+    TYPE_OPTIONS.forEach(function (opt) {
+      typeSelect.appendChild(el('option', { value: opt.value, text: opt.label }));
+    });
     var accessSelect = el('select', { class: 'form-select' },
       el('option', { value: 'open', text: '자유 개방' }),
       el('option', { value: 'password', text: '비밀번호' }),
       el('option', { value: 'guest', text: '손님 전용' })
     );
+
+    /* 기타(직접 입력)일 때만 보이는 유형 이름 입력칸 */
+    var typeOtherInput = el('input', {
+      type: 'text', class: 'form-input', maxLength: TYPE_LABEL_MAX,
+      placeholder: '예: 병원, 스터디카페, 학원 건물, 헬스장 등', autocomplete: 'off'
+    });
+    var typeOtherCount = el('p', { class: 'char-count', text: '0 / ' + TYPE_LABEL_MAX });
+    var typeOtherError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
+    var typeOtherField = el('div', { class: 'form-field type-other-field', hidden: true },
+      el('label', { class: 'form-label', text: '기타 유형 이름 ', attrs: { for: 'add-type-label' } }, el('span', { class: 'required', text: '*' })),
+      typeOtherInput,
+      typeOtherCount,
+      typeOtherError,
+      el('p', { class: 'form-help', text: '유형 이름을 직접 적어 주세요. 최대 ' + TYPE_LABEL_MAX + '자 (예: 병원, 스터디카페, 학원 건물, 헬스장)' })
+    );
+
+    function syncTypeOther() {
+      var isOther = typeSelect.value === TYPE_OTHER;
+      typeOtherField.hidden = !isOther;
+      if (!isOther) {
+        typeOtherError.textContent = '';
+        typeOtherInput.classList.remove('is-invalid');
+      }
+    }
+    typeSelect.addEventListener('change', syncTypeOther);
+    typeOtherInput.addEventListener('input', function () {
+      typeOtherCount.textContent = typeOtherInput.value.length + ' / ' + TYPE_LABEL_MAX;
+      if (typeOtherInput.value.trim()) {
+        typeOtherError.textContent = '';
+        typeOtherInput.classList.remove('is-invalid');
+      }
+    });
 
     var nameError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
     var formError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
@@ -1396,6 +2003,26 @@
       }
       nameError.textContent = '';
       nameInput.classList.remove('is-invalid');
+
+      var typeValue = typeSelect.value;
+      var typeLabelValue = '';
+      if (typeValue === TYPE_OTHER) {
+        typeLabelValue = typeOtherInput.value.replace(/\s+/g, ' ').trim().slice(0, TYPE_LABEL_MAX);
+        if (!typeLabelValue) {
+          typeOtherError.textContent = '기타 유형 이름을 직접 입력해 주세요. (예: 스터디카페)';
+          typeOtherInput.classList.add('is-invalid');
+          try { typeOtherInput.focus(); } catch (e) { /* 무시 */ }
+          toast('기타 유형을 고르셨다면 유형 이름을 직접 입력해 주세요.', 'warn');
+          return;
+        }
+        typeOtherError.textContent = '';
+        typeOtherInput.classList.remove('is-invalid');
+        typeOtherCount.textContent = typeLabelValue.length + ' / ' + TYPE_LABEL_MAX;
+      } else {
+        typeOtherError.textContent = '';
+        typeOtherInput.classList.remove('is-invalid');
+      }
+
       submitting = true;
       submitBtn.disabled = true;
       submitBtn.textContent = '등록 중…';
@@ -1406,7 +2033,8 @@
         area: areaInput.value,
         address: addressInput.value,
         memo: memoInput.value,
-        type: typeSelect.value,
+        type: typeValue,
+        typeLabel: typeLabelValue,
         access: accessSelect.value,
         lat: lat,
         lng: lng
@@ -1415,6 +2043,7 @@
         state.query = '';
         state.filters = {};
         dom.searchInput.value = '';
+        cancelPlaceSearch();
         cancelPickMode();
         closeModal();
         state.view = 'detail';
@@ -1462,6 +2091,7 @@
           accessSelect
         )
       ),
+      typeOtherField,
       el('div', { class: 'form-field' },
         el('label', { class: 'form-label', text: '건물·층수 메모 ', attrs: { for: 'add-memo' } }, el('span', { class: 'optional', text: '선택' })),
         memoInput
@@ -1485,10 +2115,30 @@
     );
     nameInput.id = 'add-name';
     typeSelect.id = 'add-type';
+    typeOtherInput.id = 'add-type-label';
     accessSelect.id = 'add-access';
     memoInput.id = 'add-memo';
     areaInput.id = 'add-area';
     addressInput.id = 'add-address';
+
+    /* 지도 장소 검색 결과에서 넘어온 경우: 장소명·주소·동네·유형을 미리 채워 둡니다. */
+    if (prefill) {
+      if (typeof prefill.name === 'string') nameInput.value = prefill.name.slice(0, 40);
+      if (typeof prefill.area === 'string') areaInput.value = prefill.area.slice(0, 20);
+      if (typeof prefill.address === 'string') addressInput.value = prefill.address.slice(0, 80);
+      if (typeof prefill.memo === 'string') memoInput.value = prefill.memo.slice(0, 60);
+      if (typeof prefill.type === 'string' && (TYPES[prefill.type] || prefill.type === TYPE_OTHER)) {
+        typeSelect.value = prefill.type;
+      }
+      if (typeSelect.value === TYPE_OTHER && typeof prefill.typeLabel === 'string') {
+        typeOtherInput.value = prefill.typeLabel.slice(0, TYPE_LABEL_MAX);
+        typeOtherCount.textContent = typeOtherInput.value.length + ' / ' + TYPE_LABEL_MAX;
+      }
+      if (typeof prefill.access === 'string' && /^(open|password|guest)$/.test(prefill.access)) {
+        accessSelect.value = prefill.access;
+      }
+      syncTypeOther();
+    }
 
     openModal('새 화장실 등록', content);
   }
@@ -1645,7 +2295,17 @@
       state.query = dom.searchInput.value;
       state.view = 'list';
       state.selectedId = null;
+      schedulePlaceSearch();
       renderAll();
+    });
+    dom.searchInput.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (PLACE_SEARCH.timer) {
+        clearTimeout(PLACE_SEARCH.timer);
+        PLACE_SEARCH.timer = null;
+      }
+      runPlaceSearch(placeQueryText());
     });
     dom.searchInput.addEventListener('focus', function () {
       if (isMobile() && !state.sheetExpanded) setSheetExpanded(true);
@@ -1655,6 +2315,7 @@
       state.query = '';
       state.view = 'list';
       state.selectedId = null;
+      cancelPlaceSearch();
       renderAll();
       try { dom.searchInput.focus(); } catch (e) { /* 무시 */ }
     });

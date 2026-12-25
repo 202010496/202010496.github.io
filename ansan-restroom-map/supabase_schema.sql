@@ -29,7 +29,10 @@ create table if not exists public.restrooms (
   address          text not null default '' check (char_length(address) <= 120),
   memo             text not null default '' check (char_length(memo) <= 80),
   type             text not null default 'public'
-                     check (type in ('public', 'retail', 'mall', 'cafe')),
+                     constraint restrooms_type_check
+                     check (type in ('public', 'gov', 'station', 'park', 'mall', 'retail', 'cafe', 'other')),
+  type_label       text not null default ''
+                     constraint restrooms_type_label_check check (char_length(type_label) <= 20),
   access           text not null default 'unknown'
                      check (access in ('open', 'password', 'guest', 'unknown')),
   lat              double precision not null check (lat between 34.0 and 39.5),
@@ -37,7 +40,9 @@ create table if not exists public.restrooms (
   source           text not null default 'user' check (char_length(source) <= 30),
   source_place_id  text not null default '' check (char_length(source_place_id) <= 80),
   source_url       text not null default '' check (char_length(source_url) <= 300),
-  created_at       timestamptz not null default now()
+  created_at       timestamptz not null default now(),
+  constraint restrooms_other_type_label_check
+    check (type <> 'other' or char_length(btrim(type_label)) between 1 and 20)
 );
 
 create table if not exists public.reviews (
@@ -106,7 +111,9 @@ create policy "restrooms_public_insert"
     and char_length(area) <= 30
     and char_length(address) <= 120
     and char_length(memo) <= 80
-    and type in ('public', 'retail', 'mall', 'cafe')
+    and type in ('public', 'gov', 'station', 'park', 'mall', 'retail', 'cafe', 'other')
+    and char_length(type_label) <= 20
+    and (type <> 'other' or char_length(btrim(type_label)) >= 1)
     and access in ('open', 'password', 'guest', 'unknown')
     and lat between 34.0 and 39.5
     and lng between 124.0 and 132.0
@@ -131,3 +138,73 @@ create policy "reviews_public_insert"
 
 -- (의도적으로 UPDATE / DELETE 정책 없음 → anon 키로는 수정·삭제가 차단됩니다.)
 -- 스팸 정리가 필요하면 Supabase Dashboard 의 Table Editor 또는 service_role 키로만 하세요.
+
+-- ============================================================================
+-- 7) 기존 DB 업데이트 (2026-12-25 · 유형 확대 + 기타 직접 입력)
+-- ----------------------------------------------------------------------------
+-- 이미 테이블이 만들어진 DB에 한 번 실행하는 마이그레이션입니다. 여러 번 실행해도
+-- 결과가 같도록(멱등) 작성했습니다. 새 DB는 위 1)~6)만으로 같은 상태가 됩니다.
+-- ============================================================================
+
+-- 7-1) type_label 컬럼 추가 (기타 유형 직접 입력값, 최대 20자)
+alter table public.restrooms
+  add column if not exists type_label text not null default '';
+
+-- 7-2) CHECK 제약 교체: type 8종 허용 + type_label 길이 + other 일 때 직접 입력 필수
+alter table public.restrooms drop constraint if exists restrooms_type_check;
+alter table public.restrooms
+  add constraint restrooms_type_check
+  check (type in ('public', 'gov', 'station', 'park', 'mall', 'retail', 'cafe', 'other'));
+
+alter table public.restrooms drop constraint if exists restrooms_type_label_check;
+alter table public.restrooms
+  add constraint restrooms_type_label_check
+  check (char_length(type_label) <= 20);
+
+alter table public.restrooms drop constraint if exists restrooms_other_type_label_check;
+alter table public.restrooms
+  add constraint restrooms_other_type_label_check
+  check (type <> 'other' or char_length(btrim(type_label)) between 1 and 20);
+
+-- 7-3) 기존 시드 행의 type 값을 새 분류에 맞게 정리
+--   · 공공기관(gov): 안산시청, 안산중앙도서관
+--   · 지하철·터미널(station): 중앙역, 고잔역, 한대앞역, 안산버스터미널 공중화장실
+--   · 공원·야외시설(park): 안산호수공원, 성호공원 공중화장실
+--   · 백화점·대형마트(mall): 롯데백화점 안산점, NC백화점 고잔점, 홈플러스 안산고잔점 (기존 retail → mall)
+--   · 상가(retail): 안산중앙역 로데오거리, 안산종합상가 (기존 mall → retail)
+update public.restrooms set type = 'gov'
+  where id in ('seed-ansan-cityhall', 'seed-jungang-library');
+update public.restrooms set type = 'station'
+  where id in ('seed-jungang-station', 'seed-gojan-station', 'seed-handaeap-station', 'seed-bus-terminal-wc');
+update public.restrooms set type = 'park'
+  where id in ('seed-hosu-park', 'seed-seongho-park-wc');
+update public.restrooms set type = 'mall'
+  where id in ('seed-lotte-ansan', 'seed-nc-gojan', 'seed-homeplus-gojan');
+update public.restrooms set type = 'retail'
+  where id in ('seed-jungang-rodeo', 'seed-ansan-jonghap-sanga');
+
+-- 기존에 사용자가 등록한 '원고잔도서관 화장실'(r-my31tdcy-1kpzmy)은 옛 분류의 'mall(상가)'로
+-- 들어가 있었는데, 도서관이므로 새 분류의 공공기관(gov)으로 옮겼습니다.
+update public.restrooms set type = 'gov', type_label = ''
+  where id = 'r-my31tdcy-1kpzmy' and name = '원고잔도서관 화장실';
+
+-- 7-4) INSERT 정책 교체 (새 type 목록 · type_label 검증 반영)
+drop policy if exists restrooms_public_insert on public.restrooms;
+create policy restrooms_public_insert
+  on public.restrooms
+  for insert
+  to anon, authenticated
+  with check (
+    id ~ '^r-[a-z0-9]+-[a-z0-9]+$'
+    and char_length(btrim(name)) between 1 and 60
+    and char_length(area) <= 30
+    and char_length(address) <= 120
+    and char_length(memo) <= 80
+    and type in ('public', 'gov', 'station', 'park', 'mall', 'retail', 'cafe', 'other')
+    and char_length(type_label) <= 20
+    and (type <> 'other' or char_length(btrim(type_label)) >= 1)
+    and access in ('open', 'password', 'guest', 'unknown')
+    and lat between 34.0 and 39.5
+    and lng between 124.0 and 132.0
+    and source = 'user'
+  );

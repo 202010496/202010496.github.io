@@ -66,13 +66,18 @@
     if (typeof record.id !== 'string' || !record.id) return null;
     if (typeof record.name !== 'string' || !record.name.trim()) return null;
     if (lat === null || lng === null) return null;
+    var type = cleanString(record.type, 20) || 'public';
+    /* 직접 입력 유형 이름(typeLabel)은 type이 'other'일 때만 유지합니다. */
+    var rawLabel = record.typeLabel !== undefined ? record.typeLabel : record.type_label;
+    var typeLabel = type === 'other' ? cleanString(rawLabel, 20) : '';
     return {
       id: record.id,
       name: cleanString(record.name, 60),
       area: cleanString(record.area, 30),
       address: cleanString(record.address, 120),
       memo: cleanString(record.memo, 80),
-      type: cleanString(record.type, 20) || 'public',
+      type: type,
+      typeLabel: typeLabel,
       access: cleanString(record.access, 20) || 'unknown',
       lat: lat,
       lng: lng,
@@ -202,6 +207,7 @@
       address: row.address,
       memo: row.memo,
       type: row.type,
+      typeLabel: row.type_label,
       access: row.access,
       lat: row.lat,
       lng: row.lng,
@@ -220,6 +226,7 @@
       address: record.address,
       memo: record.memo,
       type: record.type,
+      type_label: record.typeLabel || '',
       access: record.access,
       lat: record.lat,
       lng: record.lng,
@@ -298,6 +305,7 @@
       address: src.address,
       memo: src.memo,
       type: src.type,
+      typeLabel: src.typeLabel,
       access: src.access,
       lat: lat,
       lng: lng,
