@@ -97,9 +97,25 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 ### Supabase 보안 메모
 
 - 브라우저에 들어가는 건 **anon(publishable) 키뿐**입니다. `service_role`(secret) 키는 절대 `config.js`에 넣지 마세요.
-- `supabase_schema.sql`은 두 테이블 모두 **RLS를 켜 두어 기본값을 전체 차단**으로 하고, 공개 읽기(SELECT)와 새 행 추가(INSERT)만 정책으로 허용합니다. **UPDATE·DELETE 정책은 없어서** anon 키로는 수정·삭제가 불가능합니다.
-- INSERT 정책은 값의 길이·범위·ID 형식을 제한해 비정상 데이터를 막습니다.
-- 공개 익명 쓰기이므로 스팸·광고가 들어올 수 있습니다. 정리는 Supabase Dashboard 의 Table Editor에서 하거나, 나중에 신고 기능을 붙이세요.
+- 모든 테이블에 **RLS를 켜 두어 기본값을 전체 차단**으로 하고, 공개 읽기(SELECT)만 anon 정책으로 허용합니다. **UPDATE·DELETE 정책은 없어서** anon 키로는 수정·삭제가 불가능합니다.
+- **새 화장실·리뷰·신고 등록(INSERT)은 Edge Function `public-submit`을 반드시 거칩니다.** anon·authenticated의 테이블 INSERT 정책과 권한은 회수되어 있어 REST로 직접 INSERT 하면 401(permission denied)로 차단됩니다.
+- `public.reports`(신고)·`public.rate_limits`(요청 제한 기록)는 RLS + anon/authenticated 정책·권한이 없는 **`service_role` 전용** 테이블입니다. 원본 IP는 저장하지 않고 `sha256(ip + ':' + RATE_LIMIT_SALT)` 해시(`ip_hash`)만 남깁니다.
+- 스팸·부적절한 내용은 관리자 모드(`admin-api`)에서 삭제·처리하거나 Supabase Dashboard의 Table Editor에서 정리합니다.
+
+### 공개 제출 게이트웨이 · 관리자 API (Supabase Edge Functions `public-submit`, `admin-api`)
+
+- 프로젝트 `vvpbntrgbttkvkkzofmh` · 두 함수 모두 `verify_jwt: false` · CORS 허용: `https://help-wc.vercel.app`, `https://202010496.github.io`, `http://localhost:*`, `http://127.0.0.1:*`
+- Secrets(값은 Supabase에만 저장, 저장소·config.js·README에 없음): `HELPWC_ADMIN_KEY`(관리자 비밀번호), `RATE_LIMIT_SALT`(ip_hash용 64자 hex 랜덤 salt)
+- **`public-submit`** — `POST { action: 'restroom' | 'review' | 'report', ... }`
+  - `restroom`: 시간당 5곳 · 유형 8종·`typeLabel` 20자·좌표(위도 33.0~39.5, 경도 124.0~132.5) 검증 후 저장 → `201` + 생성 행
+  - `review`: 시간당 10개 · 존재하는 화장실인지 확인 + 별점 1~5·태그·길이 검증 후 저장 → `201` + 생성 행
+  - `report`: 시간당 15건 · `target_type`(restroom/review)·`target_id`·사유 5종·메모 200자 검증 후 저장 → `201`
+  - 한도 초과 시 **HTTP 429** + 한국어 안내 메시지 + `retryAfterMinutes`. 24시간 지난 `rate_limits` 행은 가끔 자동 정리합니다.
+- **`admin-api`** — `POST` 전용, 관리자 키는 헤더 `x-admin-key`로만 받습니다(쿼리스트링 무시).
+  - 브루트포스 방어: 최근 15분 내 같은 `ip_hash`의 `admin_fail`이 10건 이상이면 `429`
+  - 키는 상수 시간 비교(SHA-256 다이제스트 비교)로 검증, 실패 시 `admin_fail` 기록 + 지연 후 `401`
+  - 성공 시 `{ action }`: `list`(open 신고 + 화장실 + 리뷰) · `delete_restroom`(화장실 + 그 화장실 리뷰 삭제, 관련 open 신고 resolved) · `delete_review`(리뷰 삭제, 관련 open 신고 resolved) · `dismiss_report` · `resolve_report`
+- 사본: `scratch/public-submit-index.ts`, `scratch/admin-api-index.ts` (Supabase 대시보드에 배포한 코드와 동일)
 
 ### 카카오 장소 검색 프록시 (Supabase Edge Function `kakao-search`)
 
@@ -124,7 +140,9 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 | 필터 칩 | `🚨 급똥 긴급`(리뷰 있고 평균 3.5점 이상, 자유 개방·손님 전용을 먼저 정렬), `☕ 카공 추천`, `비데`, `남녀분리`, `휴지 비치`, `비밀번호 없음`, `개방형/공중` |
 | 내 위치 | GPS 위치 확인 후 지도에 파란 점 표시, `가까운 순` 정렬·카드 거리 표시, 권한 거부·실패 시 토스트 안내. 첫 화면의 검색창 아래 안내와 이용 안내 모달에서 지도 오른쪽 `◎ 내 위치` 버튼으로 내 주변으로 바로 이동할 수 있음을 안내합니다. |
 | 정렬 | 평점 높은 순 / 리뷰 많은 순 / 이름순 / 가까운 순(내 위치 확인 후 활성화) |
-| 화장실 추가 | `＋ 화장실 추가` → 지도 클릭으로 위치 지정(핀 드래그 가능) → 장소명·건물/층 메모·유형·출입 방식·동네·주소 입력 후 저장. 유형에서 `기타 (직접 입력)`을 고르면 바로 아래에 유형 이름 입력칸(최대 20자)이 나타나고, 비운 채 저장하면 인라인·토스트 오류를 보여 줍니다. 다른 유형을 고르면 입력칸은 숨고 그 값은 쓰이지 않습니다. 대한민국 범위(위도 33.0~39.5, 경도 124.0~132.0) 밖 좌표는 프런트엔드에서 거부합니다. |
+| 화장실 추가 | `＋ 화장실 추가` → 지도 클릭으로 위치 지정(핀 드래그 가능) → 장소명·건물/층 메모·유형·출입 방식·동네·주소 입력 후 저장. 유형에서 `기타 (직접 입력)`을 고르면 바로 아래에 유형 이름 입력칸(최대 20자)이 나타나고, 비운 채 저장하면 인라인·토스트 오류를 보여 줍니다. 다른 유형을 고르면 입력칸은 숨고 그 값은 쓰이지 않습니다. 대한민국 범위(위도 33.0~39.5, 경도 124.0~132.5) 밖 좌표는 프런트엔드에서 거부합니다. 시간당 한도 초과(429) 시 서버의 한국어 제한 안내를 인라인·토스트로 보여 줍니다. |
+| 방문자 신고 | 모든 화장실 상세 카드(`🚩 이 화장실 신고`)와 각 리뷰 항목(`🚩 신고`)에 작은 신고 버튼. 모달에서 사유 5종(`실제 비밀번호·개인정보 노출`, `폐업·없는 곳`, `광고·도배`, `허위·비방`, `기타`) + 메모(선택, 200자) → `신고 접수`. |
+| 관리자 모드 | 이용 안내(`?`) 모달 하단의 조용한 `관리자` 버튼 → 비밀번호 입력(JS 메모리에만 보관, localStorage 저장 안 함) → 탭 3개: `신고 내역`(미처리 건수 배지, 사유·대상·메모 + `대상 삭제`/`처리 완료`/`신고 무시`) · `화장실 관리`(검색·목록·삭제 확인, 방문자 등록 화장실만) · `리뷰 관리`(검색·목록·삭제 확인) |
 | 리뷰 작성 | 청결도 별점(1~5), 냄새(쾌적/보통/심함), 체크 태그 7종, 닉네임(기본 익명), 한줄평(200자), 비밀번호 힌트(40자) |
 | 비밀번호 힌트 안내 | 입력란 아래 "실제 출입 비밀번호는 절대 적지 마세요. (기재 금지) 기억하기 쉬운 힌트만 남겨 주세요. 이름·전화번호 등 민감한 개인정보도 적지 마세요." 고정 안내 · 입력란 placeholder에도 경고 표시 |
 | 접속 시 주의사항 팝업 | 사이트 첫 진입 시 중앙 팝업으로 ① 민감한 개인정보 작성 금지 ② 화장실 비밀번호 기재 금지 ③ 관련 법령·처벌 가능성(개인정보 보호법 제23조·제71조, 정보통신망법 제70조 명예훼손)을 안내합니다. 하단 버튼은 **`하루 동안 보지 않기`**(localStorage `notice_hide_until`에 현재 시각+24시간 저장)와 **`닫기`**(이번 방문만 닫음, 새로고침 시 다시 표시) 2개이며, 우상단 `×`·ESC·배경 클릭도 `닫기`와 동일합니다. 이용 안내(`?`) 모달 하단의 `주의사항 팝업 다시 보기` 버튼으로 다시 열 수 있습니다. |

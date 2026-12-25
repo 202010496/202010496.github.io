@@ -7,18 +7,22 @@
 --   3. Dashboard → Settings → API 에서 Project URL 과 anon(publishable) key 를
 --      config.js 의 SUPABASE_URL / SUPABASE_ANON_KEY 에 넣습니다.
 --
--- 보안 설계 (기본 차단 + 최소 허용)
---   · RLS(Row Level Security)를 두 테이블 모두 "켜짐"으로 두어 기본값을 전체 차단으로 합니다.
---   · 공개 읽기(SELECT)와 새 행 추가(INSERT)만 정책으로 허용합니다.
---   · UPDATE / DELETE 정책은 만들지 않습니다. (anon 키로는 수정·삭제 불가)
---   · INSERT 는 CHECK 제약과 같은 범위의 WITH CHECK 조건으로 길이·값을 제한합니다.
+-- 보안 설계 (기본 차단 + 최소 허용) — 2026-12-26 등록 제한·신고·관리자 삭제 반영
+--   · RLS(Row Level Security)를 모든 테이블에 "켜짐"으로 두어 기본값을 전체 차단으로 합니다.
+--   · 공개 읽기(SELECT)만 anon 정책으로 허용합니다.
+--   · 새 화장실·리뷰·신고 등록(INSERT)은 anon 테이블 권한을 회수해 Edge Function
+--     `public-submit`(service_role)을 반드시 거치게 합니다. (직접 INSERT 우회 불가)
+--   · UPDATE / DELETE 정책·권한은 anon·authenticated 에게 없습니다. 삭제·신고 처리는
+--     관리자 키(x-admin-key)를 검증하는 Edge Function `admin-api`(service_role)로만 수행합니다.
+--   · public.reports / public.rate_limits 는 anon·authenticated 정책·권한이 없는
+--     service_role 전용 테이블입니다. 원본 IP 는 저장하지 않고 SHA-256 해시(ip_hash)만 남깁니다.
 --   · 브라우저에는 anon(publishable) 키만 넣습니다. service_role 키는 절대 넣지 마세요.
 --
 -- 참고
 --   · 초기 시드 15곳(seed-...)은 앱의 seed-data.js 에 들어 있으며 이 테이블에는 저장하지 않습니다.
 --   · 그래서 reviews.restroom_id 는 외래키 대신 인덱스만 둡니다. (seed 위치에도 리뷰를 달 수 있게)
 --   · 좌표 범위는 전국(제주 마라도 33.11°N 포함): lat 33.0~39.5, lng 124.0~132.0
---   · 공개 익명 쓰기이므로 스팸·욕설은 운영자가 Supabase 콘솔에서 직접 지워야 합니다.
+--   · 스팸·욕설은 관리자 모드(admin-api)에서 삭제하거나 Supabase 콘솔에서 직접 지웁니다.
 -- ============================================================================
 
 -- 1) 테이블 -------------------------------------------------------------------
@@ -248,3 +252,88 @@ create policy restrooms_public_insert
     and lng between 124.0 and 132.0
     and source = 'user'
   );
+-- ============================================================================
+-- 9) 등록 제한 · 신고 · 관리자 삭제 (2026-12-26)
+-- ----------------------------------------------------------------------------
+-- · public.reports / public.rate_limits: Edge Function(service_role) 전용 테이블
+--   (RLS 켜짐 + anon/authenticated 정책 없음 + 테이블 권한 회수)
+-- · restrooms / reviews 의 anon·authenticated INSERT 정책과 권한을 제거해
+--   모든 쓰기가 Edge Function(public-submit)을 반드시 거치도록 잠급니다.
+--   (공개 SELECT 읽기는 그대로 유지)
+-- · 여러 번 실행해도 결과가 같습니다(멱등).
+-- ============================================================================
+
+-- 9-1) 신고 테이블
+create table if not exists public.reports (
+  id          uuid primary key default gen_random_uuid(),
+  target_type text not null
+                constraint reports_target_type_check check (target_type in ('restroom', 'review')),
+  target_id   text not null
+                constraint reports_target_id_check check (char_length(target_id) between 1 and 80),
+  reason      text not null
+                constraint reports_reason_check
+                check (reason in ('privacy_password', 'closed', 'spam', 'defamation', 'other')),
+  note        text
+                constraint reports_note_check check (note is null or char_length(note) <= 200),
+  ip_hash     text not null,
+  status      text not null default 'open'
+                constraint reports_status_check check (status in ('open', 'resolved', 'dismissed')),
+  created_at  timestamptz not null default now()
+);
+
+create index if not exists idx_reports_status_created_at
+  on public.reports (status, created_at desc);
+create index if not exists idx_reports_target
+  on public.reports (target_type, target_id);
+
+-- 9-2) 요청 제한(레이트 리밋) 기록 테이블 — 원본 IP 없이 해시(ip_hash)만 저장
+create table if not exists public.rate_limits (
+  id         bigserial primary key,
+  ip_hash    text not null,
+  action     text not null
+               constraint rate_limits_action_check check (action in ('restroom', 'review', 'report', 'admin_fail')),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_rate_limits_ip_action_created_at
+  on public.rate_limits (ip_hash, action, created_at desc);
+create index if not exists idx_rate_limits_created_at
+  on public.rate_limits (created_at);
+
+-- 9-3) RLS + 권한: service_role 전용 (anon/authenticated 는 정책·권한 모두 없음)
+alter table public.reports     enable row level security;
+alter table public.rate_limits enable row level security;
+
+revoke all on table public.reports     from public, anon, authenticated;
+revoke all on table public.rate_limits from public, anon, authenticated;
+revoke all on sequence public.rate_limits_id_seq from public, anon, authenticated;
+
+grant all on table public.reports     to service_role;
+grant all on table public.rate_limits to service_role;
+grant usage, select, update on sequence public.rate_limits_id_seq to service_role;
+
+-- 9-4) 기존 공개 INSERT 경로 제거 — 쓰기는 public-submit Edge Function(service_role)만 통과
+drop policy if exists restrooms_public_insert on public.restrooms;
+drop policy if exists reviews_public_insert   on public.reviews;
+
+revoke insert on table public.restrooms from public, anon, authenticated;
+revoke insert on table public.reviews   from public, anon, authenticated;
+revoke update, delete, truncate on table public.restrooms from public, anon, authenticated;
+revoke update, delete, truncate on table public.reviews   from public, anon, authenticated;
+
+-- service_role 은 PUBLIC 을 통해 상속받던 권한이 함께 회수되므로 직접 부여합니다.
+grant all on table public.restrooms to service_role;
+grant all on table public.reviews   to service_role;
+
+-- 공개 읽기(SELECT)는 그대로 유지 (지도 로딩 속도 보존)
+grant select on table public.restrooms to anon, authenticated;
+grant select on table public.reviews   to anon, authenticated;
+
+-- 9-5) 경도 CHECK 범위를 서버 검증(124.0~132.5)과 동일하게 넓힘
+alter table public.restrooms drop constraint if exists restrooms_lng_check;
+alter table public.restrooms
+  add constraint restrooms_lng_check
+  check (lng between 124.0 and 132.5);
+
+-- 9-6) PostgREST 스키마 캐시 새로고침
+notify pgrst, 'reload schema';

@@ -11,6 +11,12 @@
  *   getReviews()    → 전체 리뷰 배열
  *   addRestroom()   → 새 화장실 저장 후 저장된 레코드 반환
  *   addReview()     → 새 리뷰 저장 후 저장된 레코드 반환
+ *   submitReport()  → 화장실·리뷰 신고 접수
+ *   adminRequest()  → 관리자 API 호출 (관리자 키는 그때그때 인자로 받아 메모리에서만 씁니다)
+ *
+ * · 목록 조회(GET)는 기존처럼 Supabase REST 를 씁니다.
+ * · 쓰기(등록·리뷰·신고)는 config.js 의 PUBLIC_SUBMIT_URL(Edge Function public-submit)로만 보냅니다.
+ *   (DB의 anon INSERT 권한은 회수되어 있어 직접 INSERT 는 차단됩니다. 시간당 제한도 서버가 검사합니다.)
  * (초기 시드 15곳은 seed-data.js 에 있으며 DB에는 들어가지 않습니다.)
  */
 (function () {
@@ -19,7 +25,8 @@
   var cfg = window.APP_CONFIG || {};
   var LOCAL_KEYS = {
     restrooms: 'ansan-restroom-map:v1:restrooms',
-    reviews: 'ansan-restroom-map:v1:reviews'
+    reviews: 'ansan-restroom-map:v1:reviews',
+    reports: 'ansan-restroom-map:v1:reports'
   };
   var REQUEST_TIMEOUT_MS = 12000;
   var MAX_REVIEWS_FETCH = 5000;
@@ -28,7 +35,10 @@
   var KR_LAT_MIN = 33.0;
   var KR_LAT_MAX = 39.5;
   var KR_LNG_MIN = 124.0;
-  var KR_LNG_MAX = 132.0;
+  var KR_LNG_MAX = 132.5;
+
+  /* 신고 사유 5종 — supabase reports.reason CHECK 제약과 같습니다. */
+  var REPORT_REASONS = ['privacy_password', 'closed', 'spam', 'defamation', 'other'];
 
   function isInKorea(lat, lng) {
     return lat >= KR_LAT_MIN && lat <= KR_LAT_MAX && lng >= KR_LNG_MIN && lng <= KR_LNG_MAX;
@@ -45,7 +55,79 @@
 
   var SUPABASE_URL = typeof cfg.SUPABASE_URL === 'string' ? cfg.SUPABASE_URL.trim().replace(/\/+$/, '') : '';
   var SUPABASE_ANON_KEY = typeof cfg.SUPABASE_ANON_KEY === 'string' ? cfg.SUPABASE_ANON_KEY.trim() : '';
+  var PUBLIC_SUBMIT_URL = typeof cfg.PUBLIC_SUBMIT_URL === 'string' ? cfg.PUBLIC_SUBMIT_URL.trim() : '';
+  var ADMIN_API_URL = typeof cfg.ADMIN_API_URL === 'string' ? cfg.ADMIN_API_URL.trim() : '';
   var MODE = (isValidHttpUrl(SUPABASE_URL) && SUPABASE_ANON_KEY) ? 'supabase' : 'local';
+
+  function makeError(message, extra) {
+    var err = new Error(message);
+    if (extra) {
+      Object.keys(extra).forEach(function (k) { err[k] = extra[k]; });
+    }
+    return err;
+  }
+
+  /* 공개 제출(public-submit)·관리자 API(admin-api) 공통 POST 요청.
+   * · 2xx → JSON 데이터 반환
+   * · 실패 → 서버가 보낸 한국어 message 를 err.message 로, err.status / err.retryAfterMinutes 를 붙여 throw */
+  function postJson(url, payload, extraHeaders) {
+    if (!url) {
+      return Promise.reject(makeError('등록 서버 주소가 설정되지 않았어요.'));
+    }
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = null;
+    if (controller) {
+      timer = setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS);
+    }
+    var headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+    if (extraHeaders) {
+      Object.keys(extraHeaders).forEach(function (k) { headers[k] = extraHeaders[k]; });
+    }
+    return fetch(url, {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify(payload),
+      signal: controller ? controller.signal : undefined
+    }).then(function (res) {
+      return res.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+        if (!res.ok) {
+          var msg = (data && typeof data.message === 'string' && data.message)
+            ? data.message
+            : '요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.';
+          var err = makeError(msg, {
+            code: (data && data.error) || ('http_' + res.status),
+            status: res.status
+          });
+          if (res.status === 429) {
+            err.rateLimited = true;
+            if (data && typeof data.retryAfterMinutes === 'number') {
+              err.retryAfterMinutes = data.retryAfterMinutes;
+            }
+          }
+          throw err;
+        }
+        return data;
+      });
+    }).catch(function (err) {
+      if (err && (err.status || err.rateLimited)) throw err; // 서버가 보낸 안내 메시지는 그대로 전달
+      if (err && err.name === 'AbortError') {
+        throw makeError('요청 시간이 초과됐어요. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.', { code: 'timeout' });
+      }
+      throw makeError('서버에 연결하지 못했어요. 인터넷 연결을 확인한 뒤 다시 시도해 주세요.', { code: 'network_error' });
+    }).then(function (data) {
+      if (timer) clearTimeout(timer);
+      return data;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+
+  function submitToServer(payload) {
+    return postJson(PUBLIC_SUBMIT_URL, payload);
+  }
 
   /* ------------------------------------------------------------------ */
   /* 공통 유틸                                                            */
@@ -323,19 +405,27 @@
       createdAt: new Date().toISOString()
     });
     if (lat === null || lng === null || !isInKorea(lat, lng)) {
-      return Promise.reject(new Error('대한민국 범위(위도 33.0~39.5, 경도 124.0~132.0)의 위치만 등록할 수 있어요.'));
+      return Promise.reject(new Error('대한민국 범위(위도 33.0~39.5, 경도 124.0~132.5)의 위치만 등록할 수 있어요.'));
     }
     if (!record) {
       return Promise.reject(new Error('화장실 이름과 위치 좌표를 확인해 주세요.'));
     }
 
     if (MODE === 'supabase') {
-      return supabaseRequest('restrooms', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Prefer': 'return=representation' },
-        body: restroomToRow(record)
-      }).then(function (rows) {
-        var saved = Array.isArray(rows) && rows.length ? rowToRestroom(rows[0]) : null;
+      /* 직접 INSERT 금지 — public-submit Edge Function 이 검증·시간당 제한·저장을 합니다. */
+      return submitToServer({
+        action: 'restroom',
+        name: record.name,
+        area: record.area,
+        address: record.address,
+        memo: record.memo,
+        type: record.type,
+        typeLabel: record.typeLabel,
+        access: record.access,
+        lat: record.lat,
+        lng: record.lng
+      }).then(function (row) {
+        var saved = row ? rowToRestroom(row) : null;
         return saved || record;
       });
     }
@@ -365,12 +455,18 @@
     }
 
     if (MODE === 'supabase') {
-      return supabaseRequest('reviews', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Prefer': 'return=representation' },
-        body: reviewToRow(record)
-      }).then(function (rows) {
-        var saved = Array.isArray(rows) && rows.length ? rowToReview(rows[0]) : null;
+      /* 직접 INSERT 금지 — public-submit Edge Function 이 검증·시간당 제한·저장을 합니다. */
+      return submitToServer({
+        action: 'review',
+        restroomId: record.restroomId,
+        rating: record.rating,
+        smell: record.smell,
+        tags: record.tags,
+        nickname: record.nickname,
+        comment: record.comment,
+        passwordHint: record.passwordHint
+      }).then(function (row) {
+        var saved = row ? rowToReview(row) : null;
         return saved || record;
       });
     }
@@ -381,6 +477,57 @@
     return Promise.resolve(record);
   }
 
+  /* 화장실·리뷰 신고 접수 — public-submit Edge Function 으로 보냅니다. */
+  function submitReport(input) {
+    var src = input || {};
+    var targetType = (src.targetType === 'restroom' || src.targetType === 'review') ? src.targetType : '';
+    var targetId = cleanString(src.targetId, 80);
+    var reason = REPORT_REASONS.indexOf(src.reason) !== -1 ? src.reason : '';
+    var note = cleanString(src.note, 200);
+    if (!targetType || !targetId) {
+      return Promise.reject(makeError('신고 대상을 찾을 수 없어요.', { code: 'invalid_input' }));
+    }
+    if (!reason) {
+      return Promise.reject(makeError('신고 사유를 선택해 주세요.', { code: 'invalid_input' }));
+    }
+
+    if (MODE === 'supabase') {
+      return submitToServer({
+        action: 'report',
+        targetType: targetType,
+        targetId: targetId,
+        reason: reason,
+        note: note
+      }).then(function (data) {
+        return { ok: true, id: (data && data.id) || '' };
+      });
+    }
+
+    /* 로컬 모드: 이 브라우저에만 보관합니다. */
+    var list = readLocalArray(LOCAL_KEYS.reports);
+    var rec = {
+      id: newId('rp'),
+      targetType: targetType,
+      targetId: targetId,
+      reason: reason,
+      note: note,
+      status: 'open',
+      createdAt: new Date().toISOString()
+    };
+    list.push(rec);
+    writeLocalArray(LOCAL_KEYS.reports, list);
+    return Promise.resolve({ ok: true, id: rec.id });
+  }
+
+  /* 관리자 API(admin-api) 호출 — 관리자 키는 헤더 x-admin-key 로만 보냅니다.
+   * 키는 인자로 받아 그 요청에만 쓰며 이 모듈 어디에도 저장하지 않습니다. */
+  function adminRequest(adminKey, payload) {
+    if (!adminKey) {
+      return Promise.reject(makeError('관리자 비밀번호를 입력해 주세요.', { code: 'invalid_input' }));
+    }
+    return postJson(ADMIN_API_URL, payload || {}, { 'x-admin-key': adminKey });
+  }
+
   window.RestroomStorage = {
     mode: MODE,
     isShared: MODE === 'supabase',
@@ -388,6 +535,8 @@
     getRestrooms: getRestrooms,
     getReviews: getReviews,
     addRestroom: addRestroom,
-    addReview: addReview
+    addReview: addReview,
+    submitReport: submitReport,
+    adminRequest: adminRequest
   };
 })();

@@ -25,5 +25,17 @@ window.APP_CONFIG = {
    * · 카카오 REST API 키는 Supabase Edge Function Secret(KAKAO_REST_API_KEY)에만 저장하며
    *   여기(프런트엔드)에는 비밀 키를 넣지 않습니다. 아래 주소는 공개 호출용 URL입니다.
    * · 비워 두거나 연결에 실패하면 기존 OpenStreetMap(Photon·Nominatim) 검색으로 자동 폴백합니다. */
-  KAKAO_SEARCH_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/kakao-search'
+  KAKAO_SEARCH_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/kakao-search',
+
+  /* 공개 제출 게이트웨이 — Supabase Edge Function (public-submit)
+   * · 화장실 등록·리뷰 작성·신고의 모든 쓰기(INSERT)는 이 함수를 거칩니다.
+   *   (DB 테이블은 anon INSERT 권한이 없어 직접 INSERT 할 수 없습니다.)
+   * · 서버가 시간당 한도를 검사하며 초과 시 HTTP 429 + 한국어 안내 메시지를 돌려줍니다.
+   * · 공개 호출용 URL 이며 비밀값은 들어 있지 않습니다. */
+  PUBLIC_SUBMIT_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/public-submit',
+
+  /* 관리자 API — Supabase Edge Function (admin-api)
+   * · 관리자 비밀번호는 요청 헤더(x-admin-key)로만 보내며, 이 파일·localStorage·코드에는
+   *   저장하지 않습니다. (입력한 비밀번호는 관리자 모드가 열려 있는 동안 JS 메모리에만 보관) */
+  ADMIN_API_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/admin-api'
 };
