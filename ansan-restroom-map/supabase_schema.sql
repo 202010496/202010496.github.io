@@ -188,6 +188,11 @@ update public.restrooms set type = 'retail'
 update public.restrooms set type = 'gov', type_label = ''
   where id = 'r-my31tdcy-1kpzmy' and name = '원고잔도서관 화장실';
 
+-- 2026-12-25 23:00경 앱 업데이트 전에 옛 '상가'(mall)로 등록된 '스타벅스 1층 상가 화장실'은
+-- 새 분류의 상가(retail)로 옮겼습니다.
+update public.restrooms set type = 'retail', type_label = ''
+  where id = 'r-my32610r-x1c45t' and name = '스타벅스 1층 상가 화장실';
+
 -- 7-4) INSERT 정책 교체 (새 type 목록 · type_label 검증 반영)
 drop policy if exists restrooms_public_insert on public.restrooms;
 create policy restrooms_public_insert
