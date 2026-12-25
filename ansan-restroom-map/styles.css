@@ -679,6 +679,21 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .modal-head h2 { margin: 0; font-size: 18px; font-weight: 800; letter-spacing: -0.01em; }
 .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 18px 20px; }
 
+/* ---------- 접속 시 주의사항 팝업 ---------- */
+
+.notice-modal { display: flex; flex-direction: column; gap: 11px; }
+.notice-block { padding: 12px 13px; border-radius: 13px; background: #f6f8fb; border: 1px solid #e3e9f0; }
+.notice-block h3 { margin: 0 0 5px; font-size: 14px; font-weight: 800; color: var(--ink); letter-spacing: -0.01em; }
+.notice-block p { margin: 0; font-size: 13px; line-height: 1.62; color: #475569; }
+.notice-block--law { background: #fff7f6; border-color: #f4cdc9; }
+.notice-law-list { margin: 0; padding-left: 16px; list-style: disc; }
+.notice-law-list li { font-size: 12.5px; line-height: 1.62; color: #66413c; }
+.notice-law-list li + li { margin-top: 6px; }
+.notice-law-list strong { color: #8f2a20; font-weight: 800; }
+.notice-foot { margin: 0; font-size: 12px; line-height: 1.55; color: var(--muted); }
+.notice-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.notice-actions .btn { flex: 1 1 auto; min-width: 120px; }
+
 @keyframes modal-in {
   from { opacity: 0; transform: translateY(10px) scale(0.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }

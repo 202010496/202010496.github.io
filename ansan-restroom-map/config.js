@@ -19,5 +19,11 @@ window.APP_CONFIG = {
   DEFAULT_ZOOM: 14,
 
   /* 앱 표시 이름 (필요하면 바꿀 수 있습니다) */
-  APP_NAME: '화장실 맵'
+  APP_NAME: '화장실 맵',
+
+  /* 장소(키워드) 검색 프록시 — Supabase Edge Function (kakao-search)
+   * · 카카오 REST API 키는 Supabase Edge Function Secret(KAKAO_REST_API_KEY)에만 저장하며
+   *   여기(프런트엔드)에는 비밀 키를 넣지 않습니다. 아래 주소는 공개 호출용 URL입니다.
+   * · 비워 두거나 연결에 실패하면 기존 OpenStreetMap(Photon·Nominatim) 검색으로 자동 폴백합니다. */
+  KAKAO_SEARCH_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/kakao-search'
 };

@@ -95,7 +95,9 @@
     placeQuery: '',
     placeResults: [],
     placeError: '',
-    placeSelectedId: null
+    placeSelectedId: null,
+    placeProvider: '',      // 'kakao' | 'osm'
+    placeSortMode: ''       // 카카오 meta.mode: 'nearby' | 'accuracy'
   };
 
   var sampleReviews = loadSampleReviews();
@@ -1177,6 +1179,8 @@
     photonUrl: 'https://photon.komoot.io/api/',
     nominatimUrl: 'https://nominatim.openstreetmap.org/search',
     nominatimMinGapMs: 1100,
+    kakaoUrl: (typeof CFG.KAKAO_SEARCH_URL === 'string') ? CFG.KAKAO_SEARCH_URL : '',
+    kakaoTimeoutMs: 6500,
     cache: {},
     cacheOrder: [],
     cacheLimit: 30,
@@ -1335,6 +1339,11 @@
     }
     if (kind === 'shop') return { type: 'retail', typeLabel: '', access: 'guest' };
     var label = PLACE_LABEL_KO[value] || '';
+    if (!label && place && place.categoryGroup) label = String(place.categoryGroup);
+    if (!label && place && place.category) {
+      var segs = String(place.category).split('>');
+      label = segs[segs.length - 1].trim();
+    }
     if (!label && kind === 'building') label = '건물';
     if (!label && kind === 'place') label = '지역';
     if (!label && kind === 'highway') label = '도로';
@@ -1342,12 +1351,33 @@
   }
 
   function placeCategoryText(place) {
+    if (place && place.categoryGroup) return String(place.categoryGroup);
+    if (place && place.category) {
+      var segs = String(place.category).split('>');
+      var lastSeg = segs[segs.length - 1].trim();
+      if (lastSeg) return lastSeg;
+    }
     var guess = guessTypeFromPlace(place);
     if (guess.type === TYPE_OTHER) return guess.typeLabel;
     return TYPES[guess.type] || '장소';
   }
 
   function placeTypeIcon(place) {
+    var cg = String((place && place.categoryGroup) || '');
+    if (cg) {
+      if (cg.indexOf('카페') !== -1) return '☕';
+      if (cg.indexOf('음식점') !== -1) return '🍽️';
+      if (cg.indexOf('지하철') !== -1) return '🚉';
+      if (cg.indexOf('기차') !== -1 || cg.indexOf('버스') !== -1) return '🚌';
+      if (cg.indexOf('공항') !== -1) return '✈️';
+      if (cg.indexOf('공원') !== -1) return '🌳';
+      if (cg.indexOf('마트') !== -1 || cg.indexOf('백화점') !== -1 || cg.indexOf('편의점') !== -1 || cg.indexOf('도소매') !== -1) return '🛍️';
+      if (cg.indexOf('병원') !== -1 || cg.indexOf('약국') !== -1) return '🏥';
+      if (cg.indexOf('은행') !== -1) return '🏦';
+      if (cg.indexOf('주차') !== -1) return '🅿️';
+      if (cg.indexOf('숙박') !== -1) return '🏨';
+      if (cg.indexOf('관공서') !== -1 || cg.indexOf('도서관') !== -1 || cg.indexOf('공공') !== -1) return '🏛️';
+    }
     var value = String((place && place.type) || '').toLowerCase();
     var kind = String((place && place.kind) || '').toLowerCase();
     if (value === 'cafe' || value === 'restaurant' || value === 'fast_food' || value === 'bakery') return '☕';
@@ -1372,6 +1402,104 @@
       if (timer) clearTimeout(timer);
       throw err;
     });
+  }
+
+  /* 카카오 로컬(category_group_name) → 기존 앱 유형 추정에 쓰는 OSM 값 매핑 */
+  var KAKAO_GROUP_RULE = {
+    '카페': { kind: 'amenity', type: 'cafe' },
+    '음식점': { kind: 'amenity', type: 'restaurant' },
+    '주점': { kind: 'amenity', type: 'bar' },
+    '지하철역': { kind: 'railway', type: 'station' },
+    '기차역': { kind: 'railway', type: 'train_station' },
+    '버스터미널': { kind: 'amenity', type: 'bus_station' },
+    '공항': { kind: 'aeroway', type: 'aerodrome' },
+    '대형마트': { kind: 'shop', type: 'supermarket' },
+    '백화점': { kind: 'shop', type: 'department_store' },
+    '편의점': { kind: 'shop', type: 'convenience' },
+    '도소매': { kind: 'shop', type: '' },
+    '병원': { kind: 'amenity', type: 'hospital' },
+    '약국': { kind: 'amenity', type: 'pharmacy' },
+    '은행': { kind: 'amenity', type: 'bank' },
+    '주차장': { kind: 'amenity', type: 'parking' },
+    '공공기관': { kind: 'amenity', type: 'townhall' },
+    '도서관': { kind: 'amenity', type: 'library' },
+    '공원': { kind: 'leisure', type: 'park' },
+    '학교': { kind: 'amenity', type: 'school' },
+    '대학교': { kind: 'amenity', type: 'university' },
+    '학원': { kind: 'amenity', type: 'school' },
+    '숙박': { kind: 'tourism', type: 'hotel' },
+    '영화관': { kind: 'amenity', type: 'cinema' },
+    '미술관': { kind: 'tourism', type: 'gallery' },
+    '박물관': { kind: 'tourism', type: 'museum' },
+    '체육시설': { kind: 'leisure', type: 'sports_centre' },
+    '문화시설': { kind: 'amenity', type: 'theatre' },
+    '관광명소': { kind: 'tourism', type: 'attraction' }
+  };
+
+  function mapKakaoResult(item) {
+    if (!item) return null;
+    var lat = Number(item.lat);
+    var lng = Number(item.lng);
+    if (!isFinite(lat) || !isFinite(lng)) return null;
+    var name = String(item.name || '').trim();
+    if (!name) return null;
+    var group = String(item.categoryGroup || '').trim();
+    var rule = KAKAO_GROUP_RULE[group] || null;
+    var address = String(item.roadAddress || item.address || '').trim();
+    var placeId = '';
+    if (item.placeUrl) {
+      var mm = String(item.placeUrl).match(/(\d+)\s*$/);
+      if (mm) placeId = mm[1];
+    }
+    var id = placeId ? ('kakao-' + placeId) : ('kakao-' + Math.round(lat * 100000) + '-' + Math.round(lng * 100000));
+    var distM = (item.distance === null || typeof item.distance === 'undefined') ? null : Number(item.distance);
+    return {
+      id: id,
+      source: 'Kakao Map',
+      name: name.slice(0, 60),
+      kind: rule ? rule.kind : 'kakao',
+      type: rule ? rule.type : '',
+      categoryGroup: group,
+      category: String(item.category || ''),
+      city: '',
+      district: '',
+      area: '',
+      address: address,
+      lat: lat,
+      lng: lng,
+      distanceM: (isFinite(distM) ? distM : null)
+    };
+  }
+
+  /* 카카오 로컬 키워드 검색 — Supabase Edge Function 프록시(kakao-search) 호출 */
+  function fetchKakaoPlaces(query, center) {
+    var url = PLACE_SEARCH.kakaoUrl + '?query=' + encodeURIComponent(query) + '&size=10';
+    if (center && isFinite(center.lat) && isFinite(center.lng)) {
+      url += '&x=' + center.lng.toFixed(5) + '&y=' + center.lat.toFixed(5);
+    }
+    return fetchJsonWithTimeout(url, PLACE_SEARCH.kakaoTimeoutMs).then(function (data) {
+      var list = (data && Array.isArray(data.results)) ? data.results : [];
+      var places = list.map(mapKakaoResult).filter(Boolean);
+      if (!places.length) throw new Error('kakao_empty');
+      return { list: places, mode: (data && data.meta && data.meta.mode) ? String(data.meta.mode) : '' };
+    });
+  }
+
+  /* 카카오 결과는 이미 관련도순/주변 거리순으로 정렬돼 있으므로 그 순서를 유지합니다. */
+  function prepareKakaoPlaces(list, center) {
+    var seen = {};
+    var out = [];
+    (list || []).forEach(function (p) {
+      if (!p || !isInKorea(p.lat, p.lng)) return;
+      var key = placeResultKey(p);
+      if (seen[key]) return;
+      seen[key] = true;
+      p.distanceKm = (p.distanceM !== null && isFinite(p.distanceM))
+        ? (p.distanceM / 1000)
+        : haversineKm(center.lat, center.lng, p.lat, p.lng);
+      out.push(p);
+    });
+    return out.slice(0, PLACE_SEARCH.maxResults);
   }
 
   function fetchPhotonPlaces(query, center) {
@@ -1514,6 +1642,8 @@
     state.placeResults = [];
     state.placeError = '';
     state.placeSelectedId = null;
+    state.placeProvider = '';
+    state.placeSortMode = '';
     removePlaceMarker();
   }
 
@@ -1554,12 +1684,15 @@
     var center = placeSearchCenter();
     var key = norm(q) + '@' + center.lat.toFixed(2) + ',' + center.lng.toFixed(2);
     if (Object.prototype.hasOwnProperty.call(PLACE_SEARCH.cache, key)) {
+      var cachedList = PLACE_SEARCH.cache[key];
       PLACE_SEARCH.seq += 1;
       state.placeQuery = q;
       state.placeStatus = 'done';
-      state.placeResults = PLACE_SEARCH.cache[key];
+      state.placeResults = cachedList;
       state.placeError = '';
       state.placeSelectedId = null;
+      state.placeProvider = (cachedList && cachedList.length && cachedList[0].source === 'Kakao Map') ? 'kakao' : 'osm';
+      state.placeSortMode = '';
       removePlaceMarker();
       renderAll();
       return;
@@ -1574,24 +1707,41 @@
     removePlaceMarker();
     renderAll();
 
-    var jobs = [
-      fetchPhotonPlaces(q, center).catch(function () { return null; }),
-      queueNominatim(q).catch(function () { return null; })
-    ];
+    /* 1순위: 카카오 로컬 검색 프록시(kakao-search) → 장애·미응답 시에만 기존 OSM으로 폴백 */
+    function searchWithOsm() {
+      return Promise.all([
+        fetchPhotonPlaces(q, center).catch(function () { return null; }),
+        queueNominatim(q).catch(function () { return null; })
+      ]).then(function (results) {
+        var anyOk = results.some(function (r) { return Array.isArray(r); });
+        if (!anyOk) {
+          return { ok: false, error: '장소 검색 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.' };
+        }
+        return { ok: true, places: mergePlaceResults(results, q, center), provider: 'osm', mode: '' };
+      });
+    }
 
-    Promise.all(jobs).then(function (results) {
+    var searchTask = PLACE_SEARCH.kakaoUrl
+      ? fetchKakaoPlaces(q, center).then(function (res) {
+          return { ok: true, places: prepareKakaoPlaces(res.list, center), provider: 'kakao', mode: res.mode || '' };
+        }, function () {
+          return searchWithOsm();
+        })
+      : searchWithOsm();
+
+    searchTask.then(function (res) {
       if (seq !== PLACE_SEARCH.seq) return;
-      var anyOk = results.some(function (r) { return Array.isArray(r); });
-      if (!anyOk) {
+      if (!res || !res.ok) {
         state.placeStatus = 'error';
-        state.placeError = '장소 검색 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.';
+        state.placeError = (res && res.error) || '장소를 검색하지 못했어요. 잠시 후 다시 시도해 주세요.';
         renderAll();
         return;
       }
-      var merged = mergePlaceResults(results, q, center);
-      cachePlaceResults(key, merged);
+      cachePlaceResults(key, res.places);
       state.placeStatus = 'done';
-      state.placeResults = merged;
+      state.placeResults = res.places;
+      state.placeProvider = res.provider;
+      state.placeSortMode = res.mode;
       renderAll();
     }).catch(function () {
       if (seq !== PLACE_SEARCH.seq) return;
@@ -1667,6 +1817,13 @@
     });
   }
 
+  function placeSourceLabel() {
+    if (state.placeProvider === 'kakao') {
+      return state.placeSortMode === 'nearby' ? '카카오맵 검색 · 주변 거리순' : '카카오맵 검색 · 정확도순';
+    }
+    return 'OpenStreetMap 검색 · 거리순';
+  }
+
   function makePlaceSearchSection() {
     var query = placeQueryText();
     if (query.length < PLACE_SEARCH.minChars) return null;
@@ -1674,7 +1831,7 @@
     var wrap = el('section', { class: 'place-section', attrs: { 'aria-label': '지도에서 찾은 장소' } });
     wrap.appendChild(el('div', { class: 'place-head' },
       el('span', { class: 'place-title', text: '🧭 지도에서 찾은 장소' }),
-      el('span', { class: 'place-source', text: 'OpenStreetMap 검색 · 거리순' })
+      el('span', { class: 'place-source', text: placeSourceLabel() })
     ));
 
     if (state.placeStatus === 'loading') {
@@ -1742,7 +1899,12 @@
       wrap.appendChild(item);
     });
 
-    wrap.appendChild(el('p', { class: 'place-note', text: '장소 검색 결과는 OpenStreetMap 데이터예요. 실제 영업·개방 여부는 현장에서 확인해 주세요.' }));
+    wrap.appendChild(el('p', {
+      class: 'place-note',
+      text: state.placeProvider === 'kakao'
+        ? '장소 검색 결과는 카카오 지도 데이터예요. 실제 영업·개방 여부는 현장에서 확인해 주세요.'
+        : '장소 검색 결과는 OpenStreetMap 데이터예요. 실제 영업·개방 여부는 현장에서 확인해 주세요.'
+    }));
     return wrap;
   }
 
@@ -1898,7 +2060,7 @@
     commentInput.addEventListener('input', function () {
       commentCount.textContent = commentInput.value.length + ' / 200';
     });
-    var hintInput = el('input', { type: 'text', class: 'form-input', maxLength: 40, placeholder: '예: 입구 안내판 참고 (없으면 비워 두세요)', autocomplete: 'off' });
+    var hintInput = el('input', { type: 'text', class: 'form-input', maxLength: 40, placeholder: '예: 출입구 옆 안내판 참고 (실제 비밀번호는 적지 마세요 · 없으면 비워 두세요)', autocomplete: 'off' });
 
     var formError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
 
@@ -1969,7 +2131,7 @@
         hintInput,
         el('p', { class: 'form-help form-help--warn' },
           el('span', { text: '🔒', attrs: { 'aria-hidden': 'true' } }),
-          el('span', { text: '상가·매장 보안상 민감한 정보는 작성 시 주의해 주세요. 실제 비밀번호를 그대로 적지 말고, 기억하기 쉬운 힌트만 남겨 주세요.' })
+          el('span', { text: '실제 출입 비밀번호는 절대 적지 마세요. (기재 금지) 기억하기 쉬운 힌트만 남겨 주세요. 이름·전화번호 등 민감한 개인정보도 적지 마세요.' })
         )
       ),
       formError,
@@ -2241,7 +2403,7 @@
         el('p', { text: '처음부터 지도에 떠 있는 15곳은 ' + (SEED_META.lookedUpAt || '2026-12-25') + '에 Kakao Map·Google Maps 검색(maps places / maps geocode)으로 확인한 실제 위치·주소예요. 실제 이용자 리뷰가 아니거나 확인되지 않은 청결도를 넣지 않았기 때문에 모두 "초기 등록 · 미평가"로 시작합니다.' }),
         el('p', { text: '초기 등록 위치의 출입 방식은 확인된 곳(공중화장실 3곳)만 "자유 개방"으로 표시했고 나머지는 "출입 정보 미확인"이에요. 방문해 보신 분의 리뷰로 채워집니다.' }),
         el('p', { text: '초기 등록 15곳은 모두 경기 안산시(중앙역·고잔역 주변)에 있어요. 다른 지역 화장실은 검색창에 장소명을 입력해 “지도에서 찾은 장소”를 고르거나, 지도를 옮겨 [＋ 화장실 추가]로 등록하면 전국 어디든 표시됩니다.' }),
-        el('p', { text: '지도 오른쪽 [◎ 내 위치] 버튼을 누르면 전국 어디서나 내 주변으로 바로 이동하고 “가까운 순” 정렬을 쓸 수 있어요. 검색창에 장소명을 입력하면 OpenStreetMap으로 전국 장소를 찾아 내 위치(없으면 현재 지도 중심)에서 가까운 순으로 보여 줍니다.' })
+        el('p', { text: '지도 오른쪽 [◎ 내 위치] 버튼을 누르면 전국 어디서나 내 주변으로 바로 이동하고 “가까운 순” 정렬을 쓸 수 있어요. 검색창에 장소명을 입력하면 카카오 지도(연결이 안 되면 OpenStreetMap)로 전국 장소를 찾아 내 위치(없으면 현재 지도 중심) 기준으로 보여 줍니다.' })
       ),
       el('div', { class: 'info-section' },
         el('h3', { text: '저장 방식' }),
@@ -2261,10 +2423,88 @@
           el('li', null, el('span', { text: '· "내 위치"는 브라우저가 위치 권한을 허용한 경우에만 사용되며, 위치는 저장되지 않아요.' })),
           el('li', null, el('span', { text: '· 지도 타일: © OpenStreetMap contributors' }))
         )
+      ),
+      el('div', { class: 'info-section' },
+        el('div', { class: 'info-actions' },
+          el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: '주의사항 팝업 다시 보기', onclick: function () { openNoticeModal(); } })
+        )
       )
     );
 
     openModal('이용 안내', content);
+  }
+
+  /* ======================================================================== */
+  /* 접속 시 주의사항 팝업 (민감정보·비밀번호 기재 금지, 법령 안내)             */
+  /* ======================================================================== */
+
+  var NOTICE_HIDE_KEY = 'notice_hide_until';
+  var NOTICE_HIDE_MS = 24 * 60 * 60 * 1000;
+
+  function readNoticeHideUntil() {
+    try {
+      var raw = window.localStorage.getItem(NOTICE_HIDE_KEY);
+      var n = raw ? Number(raw) : 0;
+      return isFinite(n) ? n : 0;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  function writeNoticeHideUntil(ts) {
+    try { window.localStorage.setItem(NOTICE_HIDE_KEY, String(ts)); } catch (e) { /* 무시 */ }
+  }
+
+  function openNoticeModal() {
+    var content = el('div', { class: 'notice-modal' },
+      el('div', { class: 'notice-block' },
+        el('h3', { text: '① 민감한 개인정보 작성 금지' }),
+        el('p', { text: '이름·전화번호·주소·계좌번호·건강/사생활 정보·특정인 얼굴 사진 등 타인이나 본인을 식별할 수 있는 민감한 개인정보는 절대 적지 마세요.' })
+      ),
+      el('div', { class: 'notice-block' },
+        el('h3', { text: '② 화장실 비밀번호 기재 금지' }),
+        el('p', { text: '상가·매장의 실제 출입 비밀번호(숫자 조합 등)를 그대로 게시하는 행위를 금지합니다. 무단 공개·공유 시 형법상 업무방해·건조물침입 등의 법적 분쟁으로 이어질 수 있습니다.' })
+      ),
+      el('div', { class: 'notice-block notice-block--law' },
+        el('h3', { text: '③ 관련 법령 및 처벌 가능성' }),
+        el('ul', { class: 'notice-law-list' },
+          el('li', null,
+            el('strong', { text: '개인정보 보호법 제23조·제71조' }),
+            el('span', { text: ' — 동의 없는 민감정보 처리 또는 개인정보 누설·부당 제공 시 5년 이하의 징역 또는 5천만 원 이하의 벌금' })
+          ),
+          el('li', null,
+            el('strong', { text: '정보통신망법 제70조 (명예훼손)' }),
+            el('span', { text: ' — 비방 목적 사실 적시 3년 이하의 징역 또는 3천만 원 이하의 벌금, 거짓 사실 적시 7년 이하의 징역, 10년 이하의 자격정지 또는 7천만 원 이하의 벌금' })
+          )
+        )
+      ),
+      el('p', { class: 'notice-foot', text: '모든 작성 내용은 공익적·객관적 시설 정보 위주로 남겨 주세요. 법령 위반 게시물은 예고 없이 삭제될 수 있습니다.' }),
+      el('div', { class: 'notice-actions' },
+        el('button', {
+          type: 'button', class: 'btn btn-ghost', text: '하루 동안 보지 않기',
+          onclick: function () {
+            writeNoticeHideUntil(Date.now() + NOTICE_HIDE_MS);
+            closeModal();
+          }
+        }),
+        el('button', {
+          type: 'button', class: 'btn btn-primary', text: '닫기', attrs: { 'data-primary': 'true' },
+          onclick: function () { closeModal(); }
+        })
+      )
+    );
+
+    openModal('⚠️ 이용 전 꼭 확인해 주세요!', content);
+    var closeBtn = content.querySelector('button[data-primary="true"]');
+    if (closeBtn) {
+      setTimeout(function () { try { closeBtn.focus({ preventScroll: true }); } catch (e) { /* 무시 */ } }, 60);
+    }
+  }
+
+  function maybeShowNoticeModal() {
+    if (readNoticeHideUntil() > Date.now()) return false;
+    openNoticeModal();
+    return true;
   }
 
   /* ======================================================================== */
@@ -2529,6 +2769,7 @@
     renderModeBadge();
     bindEvents();
     initMap();
+    maybeShowNoticeModal();
 
     if (!STORE) {
       state.loading = false;
