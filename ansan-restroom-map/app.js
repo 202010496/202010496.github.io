@@ -1259,6 +1259,8 @@
       name: name.slice(0, 60),
       kind: String(p.osm_key || '').toLowerCase(),
       type: String(p.osm_value || '').toLowerCase(),
+      city: String(p.city || p.county || '').trim(),
+      district: String(p.district || '').trim(),
       area: String(p.locality || p.district || '').trim(),
       address: address,
       lat: lat,
@@ -1292,6 +1294,8 @@
       name: name.slice(0, 60),
       kind: String(item.category || '').toLowerCase(),
       type: String(item.type || '').toLowerCase(),
+      city: String(addr.city || addr.county || '').trim(),
+      district: String(addr.city_district || '').trim(),
       area: String(addr.suburb || addr.neighbourhood || addr.quarter || addr.village || addr.town || '').trim(),
       address: address,
       lat: lat,
@@ -1400,7 +1404,8 @@
     list.forEach(function (p) {
       p.distanceKm = haversineKm(center.lat, center.lng, p.lat, p.lng);
       if (p.distanceKm > PLACE_SEARCH.radiusKm) return;
-      p.inAnsan = /안산/.test(p.address) || /안산/.test(p.area);
+      /* 도로 이름(예: 인천 '안산로')에 속지 않도록 시·구·동 이름으로만 판단합니다. */
+      p.inAnsan = /안산/.test(p.city || '') || /안산/.test(p.district || '') || /안산/.test(p.area || '');
       out.push(p);
     });
     out.sort(function (a, b) {
