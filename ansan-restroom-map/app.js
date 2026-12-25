@@ -1352,10 +1352,12 @@
   }
 
   function fetchPhotonPlaces(query) {
+    /* Photon은 브라우저의 Accept-Language에 따라 영문 지명을 돌려주므로, OSM 원문(한국어)
+       이름을 받도록 lang=default를 명시합니다. */
     var url = PLACE_SEARCH.photonUrl +
       '?q=' + encodeURIComponent(query) +
       '&lat=' + PLACE_SEARCH.center.lat + '&lon=' + PLACE_SEARCH.center.lng +
-      '&limit=12&zoom=' + PLACE_SEARCH.zoom;
+      '&limit=12&zoom=' + PLACE_SEARCH.zoom + '&lang=default';
     return fetchJsonWithTimeout(url, 8000).then(function (data) {
       var feats = (data && Array.isArray(data.features)) ? data.features : [];
       return feats.map(mapPhotonFeature).filter(Boolean);
