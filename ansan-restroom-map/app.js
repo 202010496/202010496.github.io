@@ -1,0 +1,1843 @@
+/*
+ * 안산 화장실 맵 — app.js
+ * ---------------------------------------------------------------------------
+ * · 지도: Leaflet + OpenStreetMap (커스텀 원형 점수 핀)
+ * · 데이터: seed-data.js(초기 등록 15곳) + storage.js(localStorage 또는 Supabase REST)
+ * · 보안: 사용자 입력은 전부 textContent / DOM API로만 렌더링합니다.
+ *         (innerHTML에 사용자 값을 넣는 곳이 없습니다. 유일하게 문자열 HTML을 쓰는 곳은
+ *          계산된 숫자·고정 클래스만 들어가는 핀 아이콘뿐이며 escapeHtml를 거칩니다.)
+ */
+(function () {
+  'use strict';
+
+  /* ======================================================================== */
+  /* 상수 · 설정                                                               */
+  /* ======================================================================== */
+
+  var CFG = window.APP_CONFIG || {};
+  var STORE = window.RestroomStorage;
+  var SEED = (window.ANSAN_SEED && Array.isArray(window.ANSAN_SEED.restrooms)) ? window.ANSAN_SEED.restrooms : [];
+  var SEED_META = (window.ANSAN_SEED && window.ANSAN_SEED.meta) || {};
+  var SAMPLE_RAW = (window.ANSAN_SAMPLE && Array.isArray(window.ANSAN_SAMPLE.reviews)) ? window.ANSAN_SAMPLE.reviews : [];
+
+  var TYPES = { 'public': '공중화장실', 'retail': '백화점·대형마트', 'mall': '상가', 'cafe': '카페·음식점' };
+  var ACCESS = { open: '자유 개방', password: '비밀번호', guest: '손님 전용', unknown: '출입 정보 미확인' };
+  var ACCESS_BADGE = { open: 'badge-open', password: 'badge-password', guest: 'badge-guest', unknown: 'badge-unknown' };
+  var SMELL = { good: '쾌적', ok: '보통', bad: '심함' };
+  var STAR_LABELS = ['많이 더러워요', '더러워요', '보통이에요', '깨끗해요', '아주 깨끗해요'];
+
+  var TAGS = [
+    { id: 'separate', label: '남녀분리' },
+    { id: 'bidet', label: '비데' },
+    { id: 'tissue', label: '휴지 있음' },
+    { id: 'dryer', label: '핸드드라이어/페이퍼타월' },
+    { id: 'study', label: '카공 추천' },
+    { id: 'hotwater', label: '온수' },
+    { id: 'accessible', label: '장애인 화장실' }
+  ];
+  var TAG_LABEL = {};
+  TAGS.forEach(function (t) { TAG_LABEL[t.id] = t.label; });
+
+  var FILTER_LABELS = {
+    urgent: '🚨 급똥 긴급',
+    study: '☕ 카공 추천',
+    bidet: '비데',
+    separate: '남녀분리',
+    tissue: '휴지 비치',
+    nopass: '비밀번호 없음',
+    open: '개방형/공중'
+  };
+
+  var OSM_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+  var OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
+
+  /* ======================================================================== */
+  /* 상태                                                                     */
+  /* ======================================================================== */
+
+  var state = {
+    userRestrooms: [],
+    reviews: [],
+    sampleOn: false,
+    selectedId: null,
+    view: 'list',            // 'list' | 'detail'
+    query: '',
+    filters: {},             // { urgent: true, ... }
+    sort: 'rating',
+    userLocation: null,      // { lat, lng, accuracy }
+    pickMode: false,
+    sheetExpanded: false,
+    loading: true,
+    loadError: '',
+    didFit: false
+  };
+
+  var sampleReviews = loadSampleReviews();
+  var statsById = {};
+
+  /* 지도 관련 */
+  var map = null;
+  var markerLayer = null;
+  var markers = {};
+  var userMarker = null;
+  var userCircle = null;
+  var tempMarker = null;
+
+  /* DOM 캐시 */
+  var dom = {};
+  var modalInfo = { open: false, lastFocus: null, onClose: null };
+  var mobileMq = window.matchMedia('(max-width: 880px)');
+
+  /* ======================================================================== */
+  /* 작은 유틸                                                                */
+  /* ======================================================================== */
+
+  function $(id) { return document.getElementById(id); }
+
+  function isMobile() { return mobileMq.matches; }
+
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+
+  /* DOM 생성 헬퍼: 텍스트는 언제나 textContent로 들어갑니다. */
+  function el(tag, props) {
+    var node = document.createElement(tag);
+    if (props) {
+      Object.keys(props).forEach(function (key) {
+        var value = props[key];
+        if (value === null || value === undefined || value === false) return;
+        if (key === 'class') {
+          node.className = value;
+        } else if (key === 'text') {
+          node.textContent = String(value);
+        } else if (key === 'dataset') {
+          Object.keys(value).forEach(function (k) { node.dataset[k] = value[k]; });
+        } else if (key === 'attrs') {
+          Object.keys(value).forEach(function (k) {
+            var v = value[k];
+            if (v === false || v === null || v === undefined) return;
+            node.setAttribute(k, v === true ? '' : String(v));
+          });
+        } else if (key.indexOf('on') === 0 && typeof value === 'function') {
+          node.addEventListener(key.slice(2).toLowerCase(), value);
+        } else if (key in node) {
+          try { node[key] = value; } catch (e) { node.setAttribute(key, value); }
+        } else {
+          node.setAttribute(key, value);
+        }
+      });
+    }
+    for (var i = 2; i < arguments.length; i++) appendChild(node, arguments[i]);
+    return node;
+  }
+
+  function appendChild(parent, child) {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) {
+      child.forEach(function (c) { appendChild(parent, c); });
+      return;
+    }
+    if (typeof child === 'string' || typeof child === 'number') {
+      parent.appendChild(document.createTextNode(String(child)));
+      return;
+    }
+    parent.appendChild(child);
+  }
+
+  function clearNode(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function norm(value) {
+    return String(value === null || value === undefined ? '' : value).toLowerCase().replace(/\s+/g, '');
+  }
+
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+
+  function fmtDate(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate());
+  }
+
+  function fmtDistance(km) {
+    if (km === null || km === undefined || !isFinite(km)) return '';
+    if (km < 1) return Math.max(1, Math.round(km * 1000)) + 'm';
+    return km.toFixed(1) + 'km';
+  }
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    var R = 6371;
+    var toRad = Math.PI / 180;
+    var dLat = (lat2 - lat1) * toRad;
+    var dLng = (lng2 - lng1) * toRad;
+    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  /* ======================================================================== */
+  /* 데이터 계산                                                              */
+  /* ======================================================================== */
+
+  function loadSampleReviews() {
+    return SAMPLE_RAW.filter(function (rv) {
+      return rv && typeof rv.id === 'string' && typeof rv.restroomId === 'string' &&
+        Number(rv.rating) >= 1 && Number(rv.rating) <= 5;
+    }).map(function (rv) {
+      return {
+        id: rv.id,
+        restroomId: rv.restroomId,
+        rating: Math.round(Number(rv.rating)),
+        smell: SMELL[rv.smell] ? rv.smell : 'ok',
+        tags: Array.isArray(rv.tags) ? rv.tags.filter(function (t) { return typeof t === 'string'; }) : [],
+        nickname: typeof rv.nickname === 'string' && rv.nickname ? rv.nickname : '익명',
+        comment: typeof rv.comment === 'string' ? rv.comment : '',
+        passwordHint: typeof rv.passwordHint === 'string' ? rv.passwordHint : '',
+        createdAt: typeof rv.createdAt === 'string' ? rv.createdAt : '',
+        isSample: true
+      };
+    });
+  }
+
+  function getAllRestrooms() {
+    var seen = {};
+    var out = [];
+    SEED.forEach(function (r) {
+      if (seen[r.id]) return;
+      seen[r.id] = true;
+      out.push(r);
+    });
+    state.userRestrooms.forEach(function (r) {
+      if (!r || !r.id || seen[r.id]) return;
+      seen[r.id] = true;
+      out.push(r);
+    });
+    return out;
+  }
+
+  function findRestroom(id) {
+    var all = getAllRestrooms();
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].id === id) return all[i];
+    }
+    return null;
+  }
+
+  function getActiveReviews() {
+    return state.sampleOn ? state.reviews.concat(sampleReviews) : state.reviews;
+  }
+
+  function reviewsOf(restroomId) {
+    return getActiveReviews().filter(function (rv) { return rv.restroomId === restroomId; })
+      .sort(function (a, b) {
+        var ta = new Date(a.createdAt).getTime() || 0;
+        var tb = new Date(b.createdAt).getTime() || 0;
+        return tb - ta;
+      });
+  }
+
+  function emptyStats() {
+    return { count: 0, realCount: 0, sampleCount: 0, avg: 0, sum: 0, tagCounts: {}, smellCounts: { good: 0, ok: 0, bad: 0 }, dist: [0, 0, 0, 0, 0] };
+  }
+
+  function rebuildStats() {
+    statsById = {};
+    getAllRestrooms().forEach(function (r) { statsById[r.id] = emptyStats(); });
+    getActiveReviews().forEach(function (rv) {
+      var s = statsById[rv.restroomId];
+      if (!s) return;
+      s.count += 1;
+      s.sum += rv.rating;
+      if (rv.isSample) s.sampleCount += 1; else s.realCount += 1;
+      s.dist[rv.rating - 1] += 1;
+      s.smellCounts[rv.smell] = (s.smellCounts[rv.smell] || 0) + 1;
+      (rv.tags || []).forEach(function (t) { s.tagCounts[t] = (s.tagCounts[t] || 0) + 1; });
+    });
+    Object.keys(statsById).forEach(function (id) {
+      var s = statsById[id];
+      s.avg = s.count ? s.sum / s.count : 0;
+    });
+  }
+
+  function statsFor(id) {
+    return statsById[id] || emptyStats();
+  }
+
+  /* 핀 색상: 4.0~5.0 초록(쾌적) / 2.5~3.9 노랑(보통) / 1.0~2.4 빨강(주의) / 리뷰 없음 회색 */
+  function pinColor(s) {
+    if (!s || !s.count) return 'gray';
+    if (s.avg >= 4.0) return 'green';
+    if (s.avg >= 2.5) return 'yellow';
+    return 'red';
+  }
+
+  function pinScoreText(s) {
+    return (s && s.count) ? s.avg.toFixed(1) : '–';
+  }
+
+  function ratingBandLabel(s) {
+    if (!s.count) return '';
+    if (s.avg >= 4.0) return '쾌적 — 대체로 깨끗하다는 평가예요.';
+    if (s.avg >= 2.5) return '보통 — 쓸 만하다는 평가예요.';
+    return '주의 — 청결이 아쉽다는 평가예요.';
+  }
+
+  function tagSummaryText(s, maxItems) {
+    var keys = Object.keys(s.tagCounts).sort(function (a, b) { return s.tagCounts[b] - s.tagCounts[a]; });
+    var parts = [];
+    for (var i = 0; i < keys.length && parts.length < (maxItems || 2); i++) {
+      var label = TAG_LABEL[keys[i]] || keys[i];
+      parts.push(label + ' ' + s.tagCounts[keys[i]]);
+    }
+    return parts.join(' · ');
+  }
+
+  /* ======================================================================== */
+  /* 검색 · 필터 · 정렬                                                        */
+  /* ======================================================================== */
+
+  function activeFilterKeys() {
+    return Object.keys(state.filters).filter(function (k) { return !!state.filters[k]; });
+  }
+
+  function isFiltered() {
+    return norm(state.query).length > 0 || activeFilterKeys().length > 0;
+  }
+
+  function matchesFilters(r, s) {
+    for (var i = 0; i < activeFilterKeys().length; i++) {
+      var f = activeFilterKeys()[i];
+      if (f === 'urgent') {
+        if (!(s.count > 0 && s.avg >= 3.5)) return false;
+      } else if (f === 'study' || f === 'bidet' || f === 'separate' || f === 'tissue') {
+        if (!(s.tagCounts[f] > 0)) return false;
+      } else if (f === 'nopass') {
+        if (!(r.access === 'open' || r.access === 'guest')) return false;
+      } else if (f === 'open') {
+        if (!(r.type === 'public' || r.access === 'open')) return false;
+      }
+    }
+    return true;
+  }
+
+  function buildHaystack(r, s) {
+    var parts = [
+      r.name, r.area, r.address, r.memo,
+      TYPES[r.type] || '', r.access === 'unknown' ? '' : (ACCESS[r.access] || ''),
+      r.isSeed ? '초기등록' : '사용자등록',
+      r.source === 'user' ? '사용자제보' : ''
+    ];
+    Object.keys(s.tagCounts).forEach(function (t) {
+      if (s.tagCounts[t] > 0) parts.push(TAG_LABEL[t] || t);
+    });
+    Object.keys(s.smellCounts).forEach(function (k) {
+      if (s.smellCounts[k] > 0) parts.push('냄새' + SMELL[k]);
+    });
+    return norm(parts.join(' '));
+  }
+
+  function cmpName(a, b) { return a.r.name.localeCompare(b.r.name, 'ko'); }
+
+  function cmpRating(a, b) {
+    var av = a.s.count ? a.s.avg : -1;
+    var bv = b.s.count ? b.s.avg : -1;
+    if (bv !== av) return bv - av;
+    if (b.s.count !== a.s.count) return b.s.count - a.s.count;
+    return cmpName(a, b);
+  }
+
+  function getFilteredList() {
+    var tokens = String(state.query || '').toLowerCase().split(/\s+/)
+      .map(function (t) { return t.replace(/\s+/g, ''); })
+      .filter(Boolean);
+    var list = getAllRestrooms().map(function (r) {
+      return { r: r, s: statsFor(r.id), distKm: null };
+    }).filter(function (item) {
+      if (tokens.length) {
+        var hay = buildHaystack(item.r, item.s);
+        for (var i = 0; i < tokens.length; i++) {
+          if (hay.indexOf(tokens[i]) === -1) return false;
+        }
+      }
+      return matchesFilters(item.r, item.s);
+    });
+
+    if (state.userLocation) {
+      list.forEach(function (item) {
+        item.distKm = haversineKm(state.userLocation.lat, state.userLocation.lng, item.r.lat, item.r.lng);
+      });
+    }
+
+    var sortKey = state.sort;
+    if (sortKey === 'distance' && !state.userLocation) sortKey = 'rating';
+
+    var cmp;
+    if (sortKey === 'distance') {
+      cmp = function (a, b) { return (a.distKm - b.distKm) || cmpRating(a, b); };
+    } else if (sortKey === 'reviews') {
+      cmp = function (a, b) { return (b.s.count - a.s.count) || cmpRating(a, b); };
+    } else if (sortKey === 'name') {
+      cmp = cmpName;
+    } else {
+      cmp = cmpRating;
+    }
+
+    if (state.filters.urgent) {
+      // 개방(자유 개방) → 손님 전용 → 정보 미확인 → 비밀번호 순으로 우선, 같은 그룹 안에서는 선택한 정렬
+      var accessRank = function (item) {
+        var a = item.r.access;
+        if (a === 'open') return 0;
+        if (a === 'guest') return 1;
+        if (a === 'unknown') return 2;
+        return 3;
+      };
+      list.sort(function (a, b) { return (accessRank(a) - accessRank(b)) || cmp(a, b); });
+    } else {
+      list.sort(cmp);
+    }
+    return list;
+  }
+
+  /* ======================================================================== */
+  /* 지도 (Leaflet + OSM)                                                     */
+  /* ======================================================================== */
+
+  function initMap() {
+    if (typeof window.L === 'undefined') {
+      $('mapFallback').hidden = false;
+      return false;
+    }
+    try {
+      var center = Array.isArray(CFG.DEFAULT_CENTER) && CFG.DEFAULT_CENTER.length === 2 ? CFG.DEFAULT_CENTER : [37.3155, 126.8335];
+      var zoom = typeof CFG.DEFAULT_ZOOM === 'number' ? CFG.DEFAULT_ZOOM : 14;
+      map = window.L.map('map', { zoomControl: true, attributionControl: true });
+      map.setView(center, zoom);
+      window.L.tileLayer(OSM_URL, { maxZoom: 19, attribution: OSM_ATTRIBUTION }).addTo(map);
+      markerLayer = window.L.layerGroup().addTo(map);
+      map.on('click', function (e) {
+        if (!state.pickMode) return;
+        placeTempMarker(e.latlng.lat, e.latlng.lng);
+      });
+      return true;
+    } catch (err) {
+      console.error('지도 초기화 실패', err);
+      map = null;
+      $('mapFallback').hidden = false;
+      return false;
+    }
+  }
+
+  function pinIcon(r, s, selected) {
+    var color = pinColor(s);
+    var text = pinScoreText(s);
+    var cls = 'pin pin--' + color + (selected ? ' pin--selected' : '');
+    return window.L.divIcon({
+      className: 'pin-wrap',
+      html: '<span class="' + cls + '">' + escapeHtml(text) + '</span>',
+      iconSize: [38, 38],
+      iconAnchor: [19, 19]
+    });
+  }
+
+  function renderMarkers(list) {
+    if (!map || !markerLayer) return;
+    markerLayer.clearLayers();
+    markers = {};
+    list.forEach(function (item) {
+      var r = item.r;
+      var s = item.s;
+      var selected = state.selectedId === r.id;
+      var title = r.name + (s.count ? ' · 평균 ' + s.avg.toFixed(1) + '점' : ' · 미평가');
+      var marker = window.L.marker([r.lat, r.lng], {
+        icon: pinIcon(r, s, selected),
+        title: title,
+        alt: r.name,
+        keyboard: true,
+        riseOnHover: true
+      });
+      marker.on('click', function (ev) {
+        if (ev && ev.originalEvent) window.L.DomEvent.stopPropagation(ev);
+        if (state.pickMode) return;
+        selectRestroom(r.id);
+      });
+      marker.addTo(markerLayer);
+      markers[r.id] = marker;
+    });
+  }
+
+  function getSheetPeekPx() {
+    var panel = dom.panel;
+    if (!panel) return 186;
+    var raw = panel.style.getPropertyValue('--sheet-peek');
+    var value = parseInt(raw, 10);
+    return isFinite(value) && value > 0 ? value : 186;
+  }
+
+  function fitInitialView() {
+    if (!map || state.didFit) return;
+    state.didFit = true;
+    var points = getFilteredList().map(function (item) { return [item.r.lat, item.r.lng]; });
+    if (!points.length) return;
+    try {
+      var bounds = window.L.latLngBounds(points);
+      var topLeft = [34, 36];
+      var bottomRight = [34, 60];
+      if (isMobile()) {
+        var peek = getSheetPeekPx();
+        var size = map.getSize();
+        topLeft = [24, 58];
+        bottomRight = [24, Math.min(peek + 64, Math.round(size.y * 0.46))];
+      }
+      map.fitBounds(bounds, { paddingTopLeft: topLeft, paddingBottomRight: bottomRight, maxZoom: 16, animate: false });
+    } catch (err) { /* 무시 */ }
+  }
+
+  function focusOnRestroom(r) {
+    if (!map) return;
+    var zoom = Math.max(map.getZoom(), 16);
+    if (isMobile()) {
+      map.setView([r.lat, r.lng], zoom, { animate: false });
+      var panelH = dom.panel ? dom.panel.offsetHeight : 0;
+      if (state.sheetExpanded && panelH > 0) {
+        map.panBy([0, Math.round(panelH / 2)], { animate: false });
+      }
+    } else {
+      map.setView([r.lat, r.lng], zoom, { animate: true });
+    }
+  }
+
+  function drawUserLocation() {
+    if (!map || !state.userLocation) return;
+    var lat = state.userLocation.lat;
+    var lng = state.userLocation.lng;
+    var acc = state.userLocation.accuracy || 0;
+    if (typeof window.L === 'undefined') return;
+
+    if (!userMarker) {
+      userMarker = window.L.marker([lat, lng], {
+        icon: window.L.divIcon({ className: 'user-dot-wrap', html: '<span class="user-dot"></span>', iconSize: [18, 18], iconAnchor: [9, 9] }),
+        interactive: false,
+        keyboard: false
+      }).addTo(map);
+    } else {
+      userMarker.setLatLng([lat, lng]);
+    }
+
+    if (!userCircle) {
+      userCircle = window.L.circle([lat, lng], {
+        radius: Math.max(acc, 30),
+        color: '#2b7fff', weight: 1, fillColor: '#2b7fff', fillOpacity: 0.08,
+        interactive: false
+      }).addTo(map);
+    } else {
+      userCircle.setLatLng([lat, lng]);
+      userCircle.setRadius(Math.max(acc, 30));
+    }
+  }
+
+  /* ======================================================================== */
+  /* 지도 위 등록 위치 선택 (pick mode)                                       */
+  /* ======================================================================== */
+
+  function updatePickCoords(lat, lng) {
+    var text = '선택한 위치: ' + lat.toFixed(5) + ', ' + lng.toFixed(5);
+    dom.pickCoords.textContent = text;
+  }
+
+  function placeTempMarker(lat, lng) {
+    if (!map || typeof window.L === 'undefined') return;
+    if (!tempMarker) {
+      tempMarker = window.L.marker([lat, lng], {
+        draggable: true,
+        keyboard: false,
+        zIndexOffset: 1200,
+        icon: window.L.divIcon({
+          className: 'temp-pin-wrap',
+          html: '<span class="temp-pin">＋</span>',
+          iconSize: [42, 42],
+          iconAnchor: [21, 21]
+        })
+      }).addTo(map);
+      tempMarker.on('dragend', function () {
+        var p = tempMarker.getLatLng();
+        updatePickCoords(p.lat, p.lng);
+      });
+    } else {
+      tempMarker.setLatLng([lat, lng]);
+    }
+    updatePickCoords(lat, lng);
+  }
+
+  function startPickMode() {
+    if (!map) {
+      toast('지도를 불러오지 못해 위치를 선택할 수 없어요. 인터넷 연결을 확인해 주세요.', 'warn');
+      return;
+    }
+    if (state.pickMode) return;
+    if (isMobile()) setSheetExpanded(false);
+    state.pickMode = true;
+    dom.mapWrap.classList.add('is-picking');
+    dom.pickBanner.hidden = false;
+    var center = map.getCenter();
+    placeTempMarker(center.lat, center.lng);
+    toast('지도를 클릭해 위치를 지정하거나, 핀을 끌어 옮겨 보세요.', 'info');
+  }
+
+  function cancelPickMode() {
+    state.pickMode = false;
+    dom.mapWrap.classList.remove('is-picking');
+    dom.pickBanner.hidden = true;
+    if (tempMarker && map) {
+      map.removeLayer(tempMarker);
+      tempMarker = null;
+    }
+  }
+
+  /* ======================================================================== */
+  /* 토스트                                                                   */
+  /* ======================================================================== */
+
+  function toast(message, type, duration) {
+    var root = dom.toastRoot;
+    if (!root) return;
+    var kind = type || 'info';
+    var icons = { info: 'ℹ️', success: '✅', warn: '⚠️', error: '❗' };
+    var node = el('div', {
+      class: 'toast toast--' + kind,
+      attrs: { role: (kind === 'error' || kind === 'warn') ? 'alert' : 'status' }
+    },
+      el('span', { class: 'toast-icon', text: icons[kind] || icons.info, attrs: { 'aria-hidden': 'true' } }),
+      el('span', { text: String(message) })
+    );
+    root.appendChild(node);
+    while (root.children.length > 2) root.removeChild(root.firstChild);
+    var ms = typeof duration === 'number' ? duration : 3400;
+    setTimeout(function () {
+      node.classList.add('is-leaving');
+      setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); }, 230);
+    }, ms);
+  }
+
+  /* ======================================================================== */
+  /* 모달 공통                                                                */
+  /* ======================================================================== */
+
+  function openModal(title, contentNode, opts) {
+    modalInfo.lastFocus = document.activeElement;
+    modalInfo.onClose = (opts && opts.onClose) || null;
+    dom.modalTitle.textContent = title;
+    clearNode(dom.modalBody);
+    dom.modalBody.appendChild(contentNode);
+    dom.modalRoot.hidden = false;
+    document.body.classList.add('modal-open');
+    modalInfo.open = true;
+    setTimeout(function () {
+      var target = dom.modalBody.querySelector('input:not([type="hidden"]), select, textarea, button');
+      if (target) {
+        try { target.focus({ preventScroll: true }); } catch (e) { target.focus(); }
+      }
+    }, 40);
+  }
+
+  function closeModal() {
+    if (!modalInfo.open) return;
+    dom.modalRoot.hidden = true;
+    clearNode(dom.modalBody);
+    document.body.classList.remove('modal-open');
+    modalInfo.open = false;
+    var cb = modalInfo.onClose;
+    modalInfo.onClose = null;
+    if (modalInfo.lastFocus && typeof modalInfo.lastFocus.focus === 'function') {
+      try { modalInfo.lastFocus.focus(); } catch (e) { /* 무시 */ }
+    }
+    modalInfo.lastFocus = null;
+    if (cb) cb();
+  }
+
+  function trapTabKey(e) {
+    if (!modalInfo.open || e.key !== 'Tab') return;
+    var focusables = dom.modalBody.ownerDocument.querySelectorAll('#modalRoot button, #modalRoot input, #modalRoot select, #modalRoot textarea, #modalRoot a[href]');
+    var list = Array.prototype.slice.call(focusables).filter(function (n) { return !n.disabled && n.offsetParent !== null; });
+    if (!list.length) return;
+    var first = list[0];
+    var last = list[list.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !dom.modalRoot.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault(); first.focus();
+    }
+  }
+
+  /* ======================================================================== */
+  /* 렌더링: 컨트롤                                                           */
+  /* ======================================================================== */
+
+  function renderControls(list) {
+    var total = getAllRestrooms().length;
+    var text;
+    if (state.loading) {
+      text = '불러오는 중…';
+    } else {
+      text = list.length + '곳';
+      if (isFiltered()) text += ' / 전체 ' + total + '곳';
+      if (state.filters.urgent) text += ' · 개방 우선';
+    }
+    dom.resultCount.textContent = text;
+
+    var keys = activeFilterKeys();
+    Array.prototype.forEach.call(dom.chips.querySelectorAll('.chip'), function (chip) {
+      var key = chip.getAttribute('data-filter');
+      chip.setAttribute('aria-pressed', state.filters[key] ? 'true' : 'false');
+    });
+
+    dom.resetFilters.hidden = !(norm(state.query).length > 0 || keys.length > 0);
+
+    // 정렬
+    var distOption = dom.sortSelect.querySelector('option[value="distance"]');
+    if (distOption) distOption.disabled = !state.userLocation;
+    if (state.sort === 'distance' && !state.userLocation) state.sort = 'rating';
+    dom.sortSelect.value = state.sort;
+
+    dom.searchClear.hidden = !(dom.searchInput.value.length > 0);
+  }
+
+  /* ======================================================================== */
+  /* 렌더링: 목록                                                             */
+  /* ======================================================================== */
+
+  function makeSampleBanner() {
+    return el('div', { class: 'sample-banner', attrs: { role: 'note' } },
+      el('span', null,
+        el('strong', { text: '🧪 체험용 샘플 리뷰' }),
+        '가 표시 중이에요. 실제 이용자 리뷰가 아닙니다.'
+      ),
+      el('span', { class: 'banner-actions' },
+        el('button', { type: 'button', class: 'btn-link', text: '샘플 끄기', onclick: function () { setSampleMode(false); } })
+      )
+    );
+  }
+
+  function makeFirstReviewNote() {
+    return el('div', { class: 'list-note' },
+      el('span', { class: 'note-icon', text: '💡', attrs: { 'aria-hidden': 'true' } }),
+      el('span', null,
+        '아직 등록된 리뷰가 없어 모든 핀이 회색(미평가)이에요. 마음에 드는 곳에 첫 리뷰를 남겨 보세요. ',
+        el('button', {
+          type: 'button', class: 'btn-link', text: '체험용 샘플로 미리보기',
+          onclick: function () { setSampleMode(true); }
+        })
+      )
+    );
+  }
+
+  function makeSeedFooterNote(list) {
+    var hasSeed = list.some(function (item) { return item.r.isSeed; });
+    if (!hasSeed) return null;
+    return el('div', { class: 'list-note' },
+      el('span', { class: 'note-icon', text: 'ℹ️', attrs: { 'aria-hidden': 'true' } }),
+      el('span', null,
+        el('strong', { text: '초기 등록' }),
+        ' 배지가 붙은 곳은 지도 검색으로 확인한 위치·주소만 등록된 곳이에요. 청결도·출입 정보는 아직 확인되지 않았어요.'
+      )
+    );
+  }
+
+  function makeEmptyState(list) {
+    var keys = activeFilterKeys();
+    var hasQuery = norm(state.query).length > 0;
+    var wrap = el('div', { class: 'empty' });
+    wrap.appendChild(el('div', { class: 'empty-icon', text: '🔎', attrs: { 'aria-hidden': 'true' } }));
+
+    if (state.loading) {
+      wrap.appendChild(el('div', { class: 'empty-title', text: '화장실 목록을 불러오는 중이에요…' }));
+      return wrap;
+    }
+
+    if (keys.length === 1 && keys[0] === 'urgent') {
+      wrap.appendChild(el('div', { class: 'empty-title', text: '급똥 긴급 조건에 맞는 곳이 아직 없어요' }));
+      wrap.appendChild(el('div', { class: 'empty-desc', text: '리뷰가 있고 평균 3.5점 이상인 곳만 보여줘요. 자유 개방·손님 전용 화장실을 먼저 보여 드릴게요.' }));
+      wrap.appendChild(el('div', { class: 'empty-actions' },
+        el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: '필터 초기화', onclick: resetAllFilters }),
+        el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: '체험용 샘플로 미리보기', onclick: function () { setSampleMode(true); } })
+      ));
+      return wrap;
+    }
+
+    if (keys.length || hasQuery) {
+      var desc = [];
+      if (hasQuery) desc.push('검색어 "' + state.query.trim() + '"');
+      keys.forEach(function (k) { desc.push(FILTER_LABELS[k] || k); });
+      wrap.appendChild(el('div', { class: 'empty-title', text: '조건에 맞는 화장실이 없어요' }));
+      wrap.appendChild(el('div', { class: 'empty-desc', text: desc.join(' · ') + ' — 조건을 줄이거나 다른 동네 이름으로 찾아보세요.' }));
+      wrap.appendChild(el('div', { class: 'empty-actions' },
+        el('button', { type: 'button', class: 'btn btn-secondary btn-sm', text: '검색·필터 초기화', onclick: resetAllFilters })
+      ));
+      return wrap;
+    }
+
+    wrap.appendChild(el('div', { class: 'empty-title', text: '아직 등록된 화장실이 없어요' }));
+    wrap.appendChild(el('div', { class: 'empty-desc', text: '지도에서 ＋ 화장실 추가 버튼을 눌러 첫 위치를 등록해 보세요.' }));
+    return wrap;
+  }
+
+  function makeCard(item) {
+    var r = item.r;
+    var s = item.s;
+    var selected = state.selectedId === r.id;
+    var badges = el('span', { class: 'card-top' },
+      el('span', { class: 'card-name', text: r.name }),
+      el('span', { class: 'badge badge-type', text: TYPES[r.type] || '기타' }),
+      r.isSeed ? el('span', { class: 'badge badge-seed', text: '초기 등록' }) : null,
+      s.sampleCount > 0 ? el('span', { class: 'badge badge-sample', text: '샘플' }) : null
+    );
+
+    var subParts = [];
+    if (r.area) subParts.push(r.area);
+    if (r.address) subParts.push(r.address);
+    if (!subParts.length && r.memo) subParts.push(r.memo);
+
+    var meta = el('span', { class: 'card-meta' },
+      s.count ? el('span', { class: 'meta-star', text: '★ ' + s.avg.toFixed(1) }) : el('span', { class: 'meta-muted', text: '☆ 미평가' }),
+      el('span', { text: '리뷰 ' + s.count }),
+      el('span', { class: 'meta-muted', text: r.access === 'unknown' ? '출입 정보 미확인' : (ACCESS[r.access] || '') })
+    );
+
+    var tagsText = tagSummaryText(s, 2);
+
+    return el('button', {
+      type: 'button',
+      class: 'card' + (selected ? ' is-selected' : ''),
+      onclick: function () { selectRestroom(r.id); }
+    },
+      el('span', { class: 'pin pin--sm pin--' + pinColor(s), text: pinScoreText(s), attrs: { 'aria-hidden': 'true' } }),
+      el('span', { class: 'card-main' },
+        badges,
+        subParts.length ? el('span', { class: 'card-sub', text: subParts.join(' · ') }) : null,
+        meta,
+        tagsText ? el('span', { class: 'card-tags', text: tagsText }) : null
+      ),
+      el('span', { class: 'card-side' },
+        item.distKm !== null ? el('span', { class: 'card-dist', text: fmtDistance(item.distKm) }) : null
+      )
+    );
+  }
+
+  function renderList(list) {
+    var view = dom.listView;
+    clearNode(view);
+
+    if (state.loading) {
+      view.appendChild(el('div', { class: 'list-note' }, el('span', { text: '⏳ 화장실 목록을 불러오는 중이에요…' })));
+      return;
+    }
+
+    if (state.loadError) {
+      view.appendChild(el('div', { class: 'list-note', attrs: { role: 'alert' } },
+        el('span', { class: 'note-icon', text: '⚠️', attrs: { 'aria-hidden': 'true' } }),
+        el('span', null,
+          el('strong', { text: '저장된 데이터를 불러오지 못했어요. ' }),
+          state.loadError,
+          ' 초기 등록 위치만 표시합니다. ',
+          el('button', { type: 'button', class: 'btn-link', text: '다시 시도', onclick: reloadData })
+        )
+      ));
+    }
+
+    if (state.sampleOn) {
+      view.appendChild(makeSampleBanner());
+    } else if (state.reviews.length === 0 && !state.loading) {
+      view.appendChild(makeFirstReviewNote());
+    }
+
+    if (!list.length) {
+      view.appendChild(makeEmptyState(list));
+    } else {
+      list.forEach(function (item) { view.appendChild(makeCard(item)); });
+    }
+
+    var footer = makeSeedFooterNote(list);
+    if (footer) view.appendChild(footer);
+  }
+
+  /* ======================================================================== */
+  /* 렌더링: 상세                                                             */
+  /* ======================================================================== */
+
+  function buildStars(value, className) {
+    var wrap = el('span', { class: className || 'summary-stars', attrs: { 'aria-label': '별점 ' + value.toFixed(1) + '점 (5점 만점)' } });
+    var rounded = Math.round(value);
+    for (var i = 1; i <= 5; i++) {
+      wrap.appendChild(el('span', { class: i <= rounded ? '' : 'star-off', text: '★', attrs: { 'aria-hidden': 'true' } }));
+    }
+    return wrap;
+  }
+
+  function buildReviewNode(rv) {
+    var node = el('article', { class: 'review' + (rv.isSample ? ' is-sample' : '') });
+    var head = el('div', { class: 'review-head' },
+      el('span', { class: 'review-nick', text: rv.nickname || '익명' }),
+      el('span', { class: 'review-rating', text: '★ ' + rv.rating + '점', attrs: { 'aria-label': '청결도 ' + rv.rating + '점' } }),
+      el('span', { class: 'pill-tag pill-tag--soft pill-tag--smell-' + rv.smell, text: '냄새 ' + (SMELL[rv.smell] || '보통') }),
+      rv.isSample ? el('span', { class: 'badge badge-sample', text: '체험용 샘플' }) : null,
+      el('span', { class: 'review-date', text: fmtDate(rv.createdAt) })
+    );
+    node.appendChild(head);
+
+    if (rv.comment) {
+      node.appendChild(el('p', { class: 'review-body', text: rv.comment }));
+    } else {
+      node.appendChild(el('p', { class: 'review-body is-empty', text: '한줄평 없이 별점만 남겼어요.' }));
+    }
+
+    if (rv.tags && rv.tags.length) {
+      var tagsWrap = el('div', { class: 'review-meta' });
+      rv.tags.forEach(function (t) {
+        tagsWrap.appendChild(el('span', { class: 'pill-tag', text: TAG_LABEL[t] || t }));
+      });
+      node.appendChild(tagsWrap);
+    }
+
+    if (rv.passwordHint) {
+      node.appendChild(el('div', { class: 'review-hint', text: '🔑 비밀번호 힌트: ' + rv.passwordHint }));
+    }
+    return node;
+  }
+
+  function renderDetail() {
+    var view = dom.detailView;
+    if (state.view !== 'detail' || !state.selectedId) {
+      view.hidden = true;
+      dom.listView.hidden = false;
+      clearNode(view);
+      return;
+    }
+    var r = findRestroom(state.selectedId);
+    if (!r) {
+      state.view = 'list';
+      state.selectedId = null;
+      view.hidden = true;
+      dom.listView.hidden = false;
+      clearNode(view);
+      return;
+    }
+
+    clearNode(view);
+    dom.listView.hidden = true;
+    view.hidden = false;
+
+    var s = statsFor(r.id);
+    var rvList = reviewsOf(r.id);
+    var sampleCountInList = rvList.filter(function (x) { return x.isSample; }).length;
+
+    /* 뒤로 가기 */
+    view.appendChild(el('button', {
+      type: 'button', class: 'detail-back', attrs: { 'aria-label': '목록으로 돌아가기' },
+      onclick: function () { state.view = 'list'; state.selectedId = null; renderAll(); }
+    }, '← 목록으로'));
+
+    /* 제목 + 배지 */
+    view.appendChild(el('div', { class: 'detail-head' },
+      el('h2', { class: 'detail-title', text: r.name }),
+      el('div', { class: 'detail-badges' },
+        el('span', { class: 'badge badge-type', text: TYPES[r.type] || '기타' }),
+        el('span', { class: 'badge ' + (ACCESS_BADGE[r.access] || 'badge-unknown'), text: ACCESS[r.access] || '출입 정보 미확인' }),
+        r.isSeed
+          ? el('span', { class: 'badge badge-seed', text: '초기 등록' })
+          : el('span', { class: 'badge badge-open', text: '사용자 등록' }),
+        s.sampleCount > 0 ? el('span', { class: 'badge badge-sample', text: '샘플 포함' }) : null
+      )
+    ));
+
+    /* 기본 정보 */
+    var info = el('div', { class: 'detail-info' });
+    var addrText = r.address || (r.area ? r.area : '주소 정보 없음');
+    info.appendChild(el('div', { class: 'detail-line' },
+      el('span', { class: 'line-icon', text: '📍', attrs: { 'aria-hidden': 'true' } }),
+      el('span', { class: 'line-text', text: addrText })
+    ));
+    if (r.area && r.address && r.address.indexOf(r.area) === -1) {
+      info.appendChild(el('div', { class: 'detail-line' },
+        el('span', { class: 'line-icon', text: '🏘️', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'line-text line-muted', text: '동네: ' + r.area })
+      ));
+    }
+    if (r.memo) {
+      info.appendChild(el('div', { class: 'detail-line' },
+        el('span', { class: 'line-icon', text: '🏢', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'line-text', text: r.memo })
+      ));
+    }
+    if (state.userLocation) {
+      var dist = haversineKm(state.userLocation.lat, state.userLocation.lng, r.lat, r.lng);
+      info.appendChild(el('div', { class: 'detail-line' },
+        el('span', { class: 'line-icon', text: '🧭', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'line-text line-muted', text: '내 위치에서 약 ' + fmtDistance(dist) })
+      ));
+    }
+    if (r.isSeed) {
+      var sourceLabel = r.source || '지도 검색';
+      var line = el('div', { class: 'detail-line' },
+        el('span', { class: 'line-icon', text: '🔗', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'line-text line-muted' }, '위치 출처: ' + sourceLabel)
+      );
+      if (r.sourceUrl && /^https?:\/\//.test(r.sourceUrl)) {
+        line.lastChild.appendChild(document.createTextNode(' · '));
+        line.lastChild.appendChild(el('a', {
+          href: r.sourceUrl, target: '_blank', rel: 'noopener noreferrer', text: '지도에서 보기'
+        }));
+      }
+      info.appendChild(line);
+    } else {
+      info.appendChild(el('div', { class: 'detail-line' },
+        el('span', { class: 'line-icon', text: '✍️', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { class: 'line-text line-muted', text: '방문자가 등록한 위치 · ' + fmtDate(r.createdAt) })
+      ));
+    }
+    view.appendChild(info);
+
+    /* 액션 버튼 */
+    view.appendChild(el('div', { class: 'detail-actions' },
+      el('button', {
+        type: 'button', class: 'btn btn-primary', text: '✍️ 리뷰 작성',
+        onclick: function () { openReviewModal(r); }
+      }),
+      el('button', {
+        type: 'button', class: 'btn btn-secondary', text: '🗺️ 지도에서 보기',
+        onclick: function () {
+          if (!map) { toast('지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.', 'warn'); return; }
+          if (isMobile()) setSheetExpanded(false);
+          map.setView([r.lat, r.lng], Math.max(map.getZoom(), 17), { animate: true });
+        }
+      })
+    ));
+
+    /* 요약 박스 */
+    var summary = el('div', { class: 'summary-box' });
+    var summaryTop = el('div', { class: 'summary-top' });
+    summaryTop.appendChild(el('div', { class: 'summary-score' },
+      el('span', { class: 'summary-num' + (s.count ? '' : ' is-empty'), text: s.count ? s.avg.toFixed(1) : '–' }),
+      el('span', { class: 'summary-of', text: s.count ? '/ 5.0' : '미평가' })
+    ));
+    var side = el('div', { class: 'summary-side' });
+    side.appendChild(s.count ? buildStars(s.avg, 'summary-stars') : el('span', { class: 'summary-stars' }, '☆☆☆☆☆'));
+    var countText = '리뷰 ' + s.count + '개';
+    if (s.sampleCount > 0) countText += ' (체험용 샘플 ' + s.sampleCount + '개 포함)';
+    side.appendChild(el('div', { class: 'summary-count', text: countText }));
+    side.appendChild(el('div', {
+      class: 'summary-desc',
+      text: s.count ? ratingBandLabel(s) : '아직 리뷰가 없어 평점이 없어요. 첫 리뷰를 남겨 주세요.'
+    }));
+    summaryTop.appendChild(side);
+    summary.appendChild(summaryTop);
+
+    if (s.count > 0) {
+      var bars = el('div', { class: 'dist-bars', attrs: { 'aria-label': '별점 분포' } });
+      for (var star = 5; star >= 1; star--) {
+        var n = s.dist[star - 1];
+        var pct = Math.round((n / s.count) * 100);
+        bars.appendChild(el('div', { class: 'dist-row' },
+          el('span', { class: 'dist-label', text: star + '점' }),
+          el('span', { class: 'dist-track' },
+            el('span', { class: 'dist-fill', attrs: { style: 'width:' + pct + '%' } })
+          ),
+          el('span', { class: 'dist-count', text: String(n) })
+        ));
+      }
+      summary.appendChild(bars);
+
+      var tagKeys = Object.keys(s.tagCounts).sort(function (a, b) { return s.tagCounts[b] - s.tagCounts[a]; });
+      if (tagKeys.length) {
+        var tagWrap = el('div', { class: 'tag-stats', attrs: { 'aria-label': '리뷰 태그 집계' } });
+        tagKeys.forEach(function (k) {
+          tagWrap.appendChild(el('span', { class: 'pill-tag', text: (TAG_LABEL[k] || k) + ' ' + s.tagCounts[k] }));
+        });
+        summary.appendChild(tagWrap);
+      }
+    }
+    view.appendChild(summary);
+
+    /* 안내 배너 */
+    if (r.isSeed) {
+      view.appendChild(el('div', { class: 'notice notice--seed' },
+        el('span', { class: 'notice-icon', text: '📌', attrs: { 'aria-hidden': 'true' } }),
+        el('span', {
+          text: s.count
+            ? '초기 등록 위치(지도 검색으로 확인한 위치·주소)예요. 출입 방식 등 일부 정보는 아직 확인되지 않았고, 평점은 방문자 리뷰로 만들어집니다.'
+            : '초기 등록 위치예요. 지도 검색으로 확인한 위치·주소만 등록되어 있고 청결도·출입 방식은 아직 확인되지 않았어요. 첫 리뷰를 남겨 주세요.'
+        })
+      ));
+    }
+    if (sampleCountInList > 0) {
+      view.appendChild(el('div', { class: 'notice notice--sample' },
+        el('span', { class: 'notice-icon', text: '🧪', attrs: { 'aria-hidden': 'true' } }),
+        el('span', null,
+          '이 화장실의 평점·태그에는 체험용 샘플 리뷰 ' + sampleCountInList + '개가 포함되어 있어요. 실제 이용자 리뷰가 아닙니다. ',
+          el('button', { type: 'button', class: 'btn-link', text: '샘플 끄기', onclick: function () { setSampleMode(false); } })
+        )
+      ));
+    }
+
+    /* 최근 비밀번호 힌트 */
+    var hintReview = null;
+    for (var i = 0; i < rvList.length; i++) {
+      if (rvList[i].passwordHint) { hintReview = rvList[i]; break; }
+    }
+    if (hintReview) {
+      view.appendChild(el('div', { class: 'notice notice--hint' },
+        el('span', { class: 'notice-icon', text: '🔑', attrs: { 'aria-hidden': 'true' } }),
+        el('span', {
+          text: '최근 비밀번호 힌트: ' + hintReview.passwordHint +
+            (hintReview.isSample ? ' (체험용 샘플)' : '') +
+            ' — 참고용으로만 사용하고, 상가·매장 보안상 민감한 정보는 공유하지 마세요.'
+        })
+      ));
+    }
+
+    /* 리뷰 목록 */
+    var section = el('section', { class: 'review-section', attrs: { 'aria-label': '리뷰 목록' } });
+    section.appendChild(el('div', { class: 'review-heading' },
+      el('h3', { text: '리뷰 ' + s.count + '개' }),
+      el('button', { type: 'button', class: 'text-btn', text: '＋ 리뷰 작성', onclick: function () { openReviewModal(r); } })
+    ));
+    if (!rvList.length) {
+      section.appendChild(el('div', { class: 'empty' },
+        el('div', { class: 'empty-icon', text: '💬', attrs: { 'aria-hidden': 'true' } }),
+        el('div', { class: 'empty-title', text: '아직 리뷰가 없어요' }),
+        el('div', { class: 'empty-desc', text: '다녀와서 청결도와 특징을 첫 리뷰로 남겨 주세요.' })
+      ));
+    } else {
+      rvList.forEach(function (rv) { section.appendChild(buildReviewNode(rv)); });
+    }
+    view.appendChild(section);
+  }
+
+  /* ======================================================================== */
+  /* 렌더링: 전체                                                             */
+  /* ======================================================================== */
+
+  function renderAll() {
+    rebuildStats();
+    var list = getFilteredList();
+    renderControls(list);
+    renderList(list);
+    renderDetail();
+    renderMarkers(list);
+    updateSheetPeek();
+  }
+
+  function selectRestroom(id) {
+    var r = findRestroom(id);
+    if (!r) return;
+    state.selectedId = id;
+    state.view = 'detail';
+    if (isMobile()) setSheetExpanded(true);
+    renderAll();
+    focusOnRestroom(r);
+  }
+
+  function setViewList() {
+    state.view = 'list';
+    state.selectedId = null;
+    renderAll();
+  }
+
+  function resetAllFilters() {
+    state.query = '';
+    state.filters = {};
+    dom.searchInput.value = '';
+    state.view = 'list';
+    state.selectedId = null;
+    renderAll();
+  }
+
+  function setSampleMode(on) {
+    if (state.sampleOn === !!on) return;
+    state.sampleOn = !!on;
+    if (state.sampleOn) toast('체험용 샘플 리뷰가 표시됩니다. 실제 이용자 리뷰가 아니며 저장되지 않아요.', 'info', 4200);
+    else toast('체험용 샘플 리뷰를 껐어요.', 'info');
+    renderAll();
+  }
+
+  /* ======================================================================== */
+  /* 모바일 드로어                                                            */
+  /* ======================================================================== */
+
+  function updateSheetPeek() {
+    var root = document.documentElement;
+    if (!dom.panel || !isMobile()) {
+      if (dom.panel) dom.panel.style.removeProperty('--sheet-peek');
+      root.style.removeProperty('--sheet-peek');
+      return;
+    }
+    var peek = Math.ceil((dom.sheetHandle ? dom.sheetHandle.offsetHeight : 28) + (dom.panelControls ? dom.panelControls.offsetHeight : 150));
+    dom.panel.style.setProperty('--sheet-peek', peek + 'px');
+    root.style.setProperty('--sheet-peek', peek + 'px');
+  }
+
+  function setSheetExpanded(expanded) {
+    if (!isMobile()) {
+      state.sheetExpanded = false;
+      dom.panel.classList.remove('sheet-expanded');
+      return;
+    }
+    state.sheetExpanded = !!expanded;
+    dom.panel.classList.toggle('sheet-expanded', state.sheetExpanded);
+    dom.sheetHandle.setAttribute('aria-expanded', state.sheetExpanded ? 'true' : 'false');
+    dom.sheetLabel.textContent = state.sheetExpanded ? '아래로 접기' : '목록 · 필터 보기';
+  }
+
+  /* ======================================================================== */
+  /* 리뷰 작성 모달                                                           */
+  /* ======================================================================== */
+
+  function openReviewModal(r) {
+    var formState = { rating: 0, smell: 'ok', tags: {}, submitting: false };
+
+    var starValue = el('span', { class: 'star-value', text: '별점을 선택해 주세요' });
+    var starBtns = [];
+    var starRow = el('div', { class: 'star-input', attrs: { role: 'radiogroup', 'aria-label': '청결도 별점' } });
+
+    function updateStars(v) {
+      starBtns.forEach(function (btn, idx) {
+        btn.classList.toggle('is-on', idx < v);
+        btn.classList.toggle('is-hot', idx === v - 1);
+        btn.setAttribute('aria-checked', idx === v - 1 ? 'true' : 'false');
+      });
+      starValue.textContent = STAR_LABELS[v - 1] + ' (' + v + '점)';
+      starError.textContent = '';
+    }
+
+    for (var i = 1; i <= 5; i++) {
+      (function (score) {
+        var btn = el('button', {
+          type: 'button', class: 'star-btn', text: '★',
+          attrs: { role: 'radio', 'aria-checked': 'false', 'aria-label': score + '점 ' + STAR_LABELS[score - 1] },
+          onclick: function () { formState.rating = score; updateStars(score); }
+        });
+        starBtns.push(btn);
+        starRow.appendChild(btn);
+      })(i);
+    }
+    starRow.appendChild(starValue);
+
+    var starError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
+
+    /* 냄새 */
+    var smellWrap = el('div', { class: 'segmented', attrs: { role: 'group', 'aria-label': '냄새' } });
+    ['good', 'ok', 'bad'].forEach(function (key) {
+      var btn = el('button', {
+        type: 'button', class: 'seg-btn', text: SMELL[key],
+        attrs: { 'aria-pressed': key === formState.smell ? 'true' : 'false' },
+        onclick: function () {
+          formState.smell = key;
+          Array.prototype.forEach.call(smellWrap.children, function (child) {
+            child.setAttribute('aria-pressed', child === btn ? 'true' : 'false');
+          });
+        }
+      });
+      smellWrap.appendChild(btn);
+    });
+
+    /* 체크 태그 */
+    var tagsWrap = el('div', { class: 'check-chips', attrs: { role: 'group', 'aria-label': '체크 태그' } });
+    TAGS.forEach(function (t) {
+      var btn = el('button', {
+        type: 'button', class: 'check-chip',
+        attrs: { 'aria-pressed': 'false' },
+        onclick: function () {
+          formState.tags[t.id] = !formState.tags[t.id];
+          btn.setAttribute('aria-pressed', formState.tags[t.id] ? 'true' : 'false');
+        }
+      },
+        el('span', { class: 'check-mark', text: '✓', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { text: t.label })
+      );
+      tagsWrap.appendChild(btn);
+    });
+
+    /* 입력 */
+    var nickInput = el('input', { type: 'text', class: 'form-input', maxLength: 16, placeholder: '예: 고잔동 주민 (비우면 익명)', autocomplete: 'off' });
+    var commentInput = el('textarea', { class: 'form-textarea', maxLength: 200, placeholder: '예: 깨끗하고 냄새가 없어요. 비데도 있어요.', rows: 3 });
+    var commentCount = el('p', { class: 'char-count', text: '0 / 200' });
+    commentInput.addEventListener('input', function () {
+      commentCount.textContent = commentInput.value.length + ' / 200';
+    });
+    var hintInput = el('input', { type: 'text', class: 'form-input', maxLength: 40, placeholder: '예: 입구 안내판 참고 (없으면 비워 두세요)', autocomplete: 'off' });
+
+    var formError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
+
+    var submitBtn = el('button', { type: 'button', class: 'btn btn-primary', text: '리뷰 등록', attrs: { 'data-primary': 'true' } });
+    var cancelBtn = el('button', { type: 'button', class: 'btn btn-ghost', text: '취소', onclick: function () { closeModal(); } });
+
+    submitBtn.addEventListener('click', function () {
+      if (formState.submitting) return;
+      if (formState.rating < 1) {
+        starError.textContent = '청결도 별점(1~5점)을 먼저 선택해 주세요.';
+        try { starBtns[0].focus(); } catch (e) { /* 무시 */ }
+        return;
+      }
+      formState.submitting = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = '등록 중…';
+      formError.textContent = '';
+
+      var selectedTags = Object.keys(formState.tags).filter(function (k) { return formState.tags[k]; });
+      STORE.addReview({
+        restroomId: r.id,
+        rating: formState.rating,
+        smell: formState.smell,
+        tags: selectedTags,
+        nickname: nickInput.value,
+        comment: commentInput.value,
+        passwordHint: hintInput.value
+      }).then(function (saved) {
+        state.reviews.push(saved);
+        closeModal();
+        renderAll();
+        toast('리뷰가 등록됐어요. 소중한 정보 고마워요!', 'success');
+      }).catch(function (err) {
+        formState.submitting = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = '리뷰 등록';
+        var message = (err && err.message) ? err.message : '리뷰를 저장하지 못했어요.';
+        formError.textContent = message;
+        toast(message, 'error', 4600);
+      });
+    });
+
+    var content = el('div', null,
+      el('div', { class: 'form-field' },
+        el('span', { class: 'form-label' }, '청결도 별점 ', el('span', { class: 'required', text: '*' })),
+        starRow,
+        starError
+      ),
+      el('div', { class: 'form-field' },
+        el('span', { class: 'form-label', text: '냄새' }),
+        smellWrap
+      ),
+      el('div', { class: 'form-field' },
+        el('span', { class: 'form-label' }, '체크 태그 ', el('span', { class: 'optional', text: '여러 개 선택 가능' })),
+        tagsWrap
+      ),
+      el('div', { class: 'form-field' },
+        el('label', { class: 'form-label', text: '닉네임 ', attrs: { for: 'rv-nick' } }, el('span', { class: 'optional', text: '선택 · 기본 익명' })),
+        nickInput
+      ),
+      el('div', { class: 'form-field' },
+        el('label', { class: 'form-label', text: '한줄평 ', attrs: { for: 'rv-comment' } }, el('span', { class: 'optional', text: '선택' })),
+        commentInput,
+        commentCount
+      ),
+      el('div', { class: 'form-field' },
+        el('label', { class: 'form-label', text: '비밀번호 힌트 ', attrs: { for: 'rv-hint' } }, el('span', { class: 'optional', text: '선택' })),
+        hintInput,
+        el('p', { class: 'form-help form-help--warn' },
+          el('span', { text: '🔒', attrs: { 'aria-hidden': 'true' } }),
+          el('span', { text: '상가·매장 보안상 민감한 정보는 작성 시 주의해 주세요. 실제 비밀번호를 그대로 적지 말고, 기억하기 쉬운 힌트만 남겨 주세요.' })
+        )
+      ),
+      formError,
+      el('div', { class: 'form-actions' }, cancelBtn, submitBtn)
+    );
+    nickInput.id = 'rv-nick';
+    commentInput.id = 'rv-comment';
+    hintInput.id = 'rv-hint';
+
+    openModal(r.name + ' 리뷰 작성', content);
+  }
+
+  /* ======================================================================== */
+  /* 새 화장실 등록 모달                                                      */
+  /* ======================================================================== */
+
+  function openAddRestroomModal(coords) {
+    var lat = coords.lat;
+    var lng = coords.lng;
+
+    var nameInput = el('input', { type: 'text', class: 'form-input', maxLength: 40, placeholder: '예: OO상가 2층 화장실', autocomplete: 'off' });
+    var areaInput = el('input', { type: 'text', class: 'form-input', maxLength: 20, placeholder: '예: 고잔동', autocomplete: 'off' });
+    var addressInput = el('input', { type: 'text', class: 'form-input', maxLength: 80, placeholder: '예: 경기 안산시 단원구 중앙대로 000', autocomplete: 'off' });
+    var memoInput = el('input', { type: 'text', class: 'form-input', maxLength: 60, placeholder: '예: 2층 엘리베이터 옆', autocomplete: 'off' });
+    var typeSelect = el('select', { class: 'form-select' },
+      el('option', { value: 'public', text: '공중화장실' }),
+      el('option', { value: 'retail', text: '백화점·대형마트' }),
+      el('option', { value: 'mall', text: '상가' }),
+      el('option', { value: 'cafe', text: '카페·음식점' })
+    );
+    var accessSelect = el('select', { class: 'form-select' },
+      el('option', { value: 'open', text: '자유 개방' }),
+      el('option', { value: 'password', text: '비밀번호' }),
+      el('option', { value: 'guest', text: '손님 전용' })
+    );
+
+    var nameError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
+    var formError = el('p', { class: 'form-error', attrs: { role: 'alert' } });
+
+    var pickAgainBtn = el('button', {
+      type: 'button', class: 'btn btn-ghost', text: '위치 다시 고르기',
+      onclick: function () { closeModal(); toast('지도를 클릭하거나 핀을 끌어 위치를 조정한 뒤 [이 위치로 등록]을 눌러 주세요.', 'info'); }
+    });
+    var submitBtn = el('button', { type: 'button', class: 'btn btn-primary', text: '등록', attrs: { 'data-primary': 'true' } });
+
+    var submitting = false;
+    submitBtn.addEventListener('click', function () {
+      if (submitting) return;
+      var name = nameInput.value.trim();
+      if (!name) {
+        nameError.textContent = '장소명을 입력해 주세요.';
+        nameInput.classList.add('is-invalid');
+        try { nameInput.focus(); } catch (e) { /* 무시 */ }
+        return;
+      }
+      nameError.textContent = '';
+      nameInput.classList.remove('is-invalid');
+      submitting = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = '등록 중…';
+      formError.textContent = '';
+
+      STORE.addRestroom({
+        name: name,
+        area: areaInput.value,
+        address: addressInput.value,
+        memo: memoInput.value,
+        type: typeSelect.value,
+        access: accessSelect.value,
+        lat: lat,
+        lng: lng
+      }).then(function (saved) {
+        state.userRestrooms.push(saved);
+        state.query = '';
+        state.filters = {};
+        dom.searchInput.value = '';
+        cancelPickMode();
+        closeModal();
+        state.view = 'detail';
+        state.selectedId = saved.id;
+        if (isMobile()) setSheetExpanded(true);
+        renderAll();
+        focusOnRestroom(saved);
+        toast('새 화장실이 등록됐어요. 첫 리뷰도 남겨 보세요!', 'success');
+      }).catch(function (err) {
+        submitting = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = '등록';
+        var message = (err && err.message) ? err.message : '화장실을 저장하지 못했어요.';
+        formError.textContent = message;
+        toast(message, 'error', 4600);
+      });
+    });
+
+    nameInput.addEventListener('input', function () {
+      if (nameInput.value.trim()) {
+        nameError.textContent = '';
+        nameInput.classList.remove('is-invalid');
+      }
+    });
+
+    var content = el('div', null,
+      el('div', { class: 'form-field' },
+        el('div', { class: 'coord-box' },
+          el('span', { text: '선택한 위치: ' + lat.toFixed(5) + ', ' + lng.toFixed(5) })
+        ),
+        el('p', { class: 'form-help', text: '위치를 바꾸려면 이 창을 닫고 지도를 클릭하거나 핀을 끌어 옮긴 뒤 다시 [이 위치로 등록]을 눌러 주세요.' })
+      ),
+      el('div', { class: 'form-field' },
+        el('label', { class: 'form-label', text: '장소명 ', attrs: { for: 'add-name' } }, el('span', { class: 'required', text: '*' })),
+        nameInput,
+        nameError
+      ),
+      el('div', { class: 'form-row' },
+        el('div', { class: 'form-field' },
+          el('label', { class: 'form-label', text: '유형', attrs: { for: 'add-type' } }),
+          typeSelect
+        ),
+        el('div', { class: 'form-field' },
+          el('label', { class: 'form-label', text: '출입 방식', attrs: { for: 'add-access' } }),
+          accessSelect
+        )
+      ),
+      el('div', { class: 'form-field' },
+        el('label', { class: 'form-label', text: '건물·층수 메모 ', attrs: { for: 'add-memo' } }, el('span', { class: 'optional', text: '선택' })),
+        memoInput
+      ),
+      el('div', { class: 'form-row' },
+        el('div', { class: 'form-field' },
+          el('label', { class: 'form-label', text: '동네 ', attrs: { for: 'add-area' } }, el('span', { class: 'optional', text: '선택' })),
+          areaInput
+        ),
+        el('div', { class: 'form-field' },
+          el('label', { class: 'form-label', text: '주소 ', attrs: { for: 'add-address' } }, el('span', { class: 'optional', text: '선택' })),
+          addressInput
+        )
+      ),
+      el('div', { class: 'notice' },
+        el('span', { class: 'notice-icon', text: '🔒', attrs: { 'aria-hidden': 'true' } }),
+        el('span', { text: '상가·매장 보안상 민감한 정보(비밀번호 등)는 적지 마세요. 등록한 위치는 지도에 바로 표시되며 다른 방문자가 리뷰를 남길 수 있어요.' })
+      ),
+      formError,
+      el('div', { class: 'form-actions' }, pickAgainBtn, submitBtn)
+    );
+    nameInput.id = 'add-name';
+    typeSelect.id = 'add-type';
+    accessSelect.id = 'add-access';
+    memoInput.id = 'add-memo';
+    areaInput.id = 'add-area';
+    addressInput.id = 'add-address';
+
+    openModal('새 화장실 등록', content);
+  }
+
+  /* ======================================================================== */
+  /* 안내 모달                                                                */
+  /* ======================================================================== */
+
+  function openInfoModal() {
+    var isShared = STORE && STORE.mode === 'supabase';
+
+    var modeBox = el('div', { class: 'info-box' },
+      el('strong', { text: isShared ? '지금은 실시간 공유 DB 모드예요. ' : '지금은 로컬 저장 모드예요. ' }),
+      isShared
+        ? '모든 방문자가 같은 화장실과 리뷰를 공유해요. (Supabase REST 연동)'
+        : '화장실·리뷰가 이 브라우저(localStorage)에만 저장돼요. 다른 기기나 다른 방문자와는 공유되지 않아요.'
+    );
+
+    var sampleBtn = el('button', {
+      type: 'button', class: 'btn btn-secondary btn-sm',
+      text: state.sampleOn ? '체험용 샘플 끄기' : '체험용 샘플 보기',
+      onclick: function () {
+        setSampleMode(!state.sampleOn);
+        sampleBtn.textContent = state.sampleOn ? '체험용 샘플 끄기' : '체험용 샘플 보기';
+      }
+    });
+
+    var content = el('div', null,
+      el('div', { class: 'info-section' },
+        el('h3', { text: '이 사이트는?' }),
+        el('p', { text: '안산 상가·공중화장실의 청결도를 지도에서 확인하고, 다녀온 사람들이 직접 리뷰를 남기는 커뮤니티 지도예요. 카공하러 갈 곳을 고르거나 갑자기 화장실이 급할 때 도움이 되도록 만들었어요.' })
+      ),
+      el('div', { class: 'info-section' },
+        el('h3', { text: '핀 색상 기준 (리뷰 평균 청결도, 5점 만점)' }),
+        el('ul', { class: 'info-list' },
+          el('li', null, el('i', { class: 'legend-dot legend-dot--green', attrs: { 'aria-hidden': 'true' } }), el('span', { text: '4.0 ~ 5.0  초록 — 쾌적' })),
+          el('li', null, el('i', { class: 'legend-dot legend-dot--yellow', attrs: { 'aria-hidden': 'true' } }), el('span', { text: '2.5 ~ 3.9  노랑 — 보통' })),
+          el('li', null, el('i', { class: 'legend-dot legend-dot--red', attrs: { 'aria-hidden': 'true' } }), el('span', { text: '1.0 ~ 2.4  빨강 — 주의' })),
+          el('li', null, el('i', { class: 'legend-dot legend-dot--gray', attrs: { 'aria-hidden': 'true' } }), el('span', { text: '리뷰 없음  회색 — 미평가 (핀 안에 – 표시)' }))
+        ),
+        el('p', { class: 'form-help', text: '핀 안에 표시된 숫자는 그 화장실의 리뷰 평균 청결도예요. 리뷰가 없으면 회색으로 표시됩니다.' })
+      ),
+      el('div', { class: 'info-section' },
+        el('h3', { text: '초기 등록 위치 안내' }),
+        el('p', { text: '처음부터 지도에 떠 있는 15곳은 ' + (SEED_META.lookedUpAt || '2026-12-25') + '에 Kakao Map·Google Maps 검색(maps places / maps geocode)으로 확인한 실제 위치·주소예요. 실제 이용자 리뷰가 아니거나 확인되지 않은 청결도를 넣지 않았기 때문에 모두 "초기 등록 · 미평가"로 시작합니다.' }),
+        el('p', { text: '초기 등록 위치의 출입 방식은 확인된 곳(공중화장실 3곳)만 "자유 개방"으로 표시했고 나머지는 "출입 정보 미확인"이에요. 방문해 보신 분의 리뷰로 채워집니다.' })
+      ),
+      el('div', { class: 'info-section' },
+        el('h3', { text: '저장 방식' }),
+        modeBox,
+        el('p', { class: 'form-help', text: '실시간 공유 DB 모드로 바꾸려면 config.js의 SUPABASE_URL과 SUPABASE_ANON_KEY를 채우면 돼요. 자세한 방법은 README.md에 있어요.' })
+      ),
+      el('div', { class: 'info-section' },
+        el('h3', { text: '체험용 샘플 리뷰' }),
+        el('p', { text: '아직 리뷰가 없는 상태에서 핀 색상·필터·정렬이 어떻게 보이는지 미리 확인하는 용도예요. 샘플은 화면에만 표시되고 localStorage나 공유 DB에는 저장되지 않아요.' }),
+        el('div', { class: 'info-actions' }, sampleBtn)
+      ),
+      el('div', { class: 'info-section' },
+        el('h3', { text: '안전 · 주의' }),
+        el('ul', { class: 'info-list' },
+          el('li', null, el('span', { text: '· 비밀번호 힌트 등 민감한 정보는 상가·매장 보안을 생각해 최소한만 적어 주세요. 실제 비밀번호는 적지 마세요.' })),
+          el('li', null, el('span', { text: '· 리뷰는 익명으로 공개됩니다. 욕설·광고·허위 정보는 운영자가 삭제할 수 있어요.' })),
+          el('li', null, el('span', { text: '· "내 위치"는 브라우저가 위치 권한을 허용한 경우에만 사용되며, 위치는 저장되지 않아요.' })),
+          el('li', null, el('span', { text: '· 지도 타일: © OpenStreetMap contributors' }))
+        )
+      )
+    );
+
+    openModal('이용 안내', content);
+  }
+
+  /* ======================================================================== */
+  /* 내 위치                                                                  */
+  /* ======================================================================== */
+
+  function locateUser() {
+    var btn = dom.locateBtn;
+    if (!navigator.geolocation) {
+      toast('이 브라우저에서는 위치 기능을 사용할 수 없어요.', 'warn');
+      return;
+    }
+    if (btn.classList.contains('is-loading')) return;
+    btn.classList.add('is-loading');
+    btn.disabled = true;
+
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      btn.classList.remove('is-loading');
+      btn.disabled = false;
+      var lat = pos.coords.latitude;
+      var lng = pos.coords.longitude;
+      var acc = pos.coords.accuracy || 0;
+      state.userLocation = { lat: lat, lng: lng, accuracy: acc };
+      drawUserLocation();
+      if (map) map.setView([lat, lng], Math.max(map.getZoom(), 16), { animate: true });
+      if (state.pickMode) placeTempMarker(lat, lng);
+      renderAll();
+      toast('현재 위치를 확인했어요. 이제 "가까운 순" 정렬을 쓸 수 있어요.', 'success');
+    }, function (err) {
+      btn.classList.remove('is-loading');
+      btn.disabled = false;
+      var msg = '현재 위치를 확인할 수 없어요. 잠시 후 다시 시도해 주세요.';
+      if (err && err.code === 1) msg = '위치 권한이 거부됐어요. 브라우저 설정에서 이 사이트의 위치 접근을 허용해 주세요.';
+      else if (err && err.code === 2) msg = '현재 위치를 확인할 수 없어요. GPS·네트워크 상태를 확인해 주세요.';
+      else if (err && err.code === 3) msg = '위치 확인 시간이 초과됐어요. 잠시 후 다시 시도해 주세요.';
+      toast(msg, 'warn', 4200);
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  }
+
+  /* ======================================================================== */
+  /* 저장 모드 배지 · 데이터 불러오기                                          */
+  /* ======================================================================== */
+
+  function renderModeBadge() {
+    var badge = dom.modeBadge;
+    var isShared = STORE && STORE.mode === 'supabase';
+    badge.classList.toggle('is-shared', !!isShared);
+    badge.classList.toggle('is-local', !isShared);
+    if (isShared) {
+      dom.modeBadgeText.textContent = isMobile() ? '공유 DB' : '실시간 공유 DB 모드';
+      badge.title = '실시간 공유 DB 모드 — 모든 방문자가 같은 화장실·리뷰를 공유합니다 (눌러서 자세히 보기)';
+    } else {
+      dom.modeBadgeText.textContent = isMobile() ? '로컬 저장' : '로컬 저장 모드';
+      badge.title = '로컬 저장 모드 — 이 브라우저에만 저장됩니다 (눌러서 자세히 보기)';
+    }
+  }
+
+  function reloadData() {
+    if (!STORE) return;
+    state.loading = true;
+    state.loadError = '';
+    renderAll();
+    Promise.all([STORE.getRestrooms(), STORE.getReviews()]).then(function (res) {
+      state.userRestrooms = (res[0] || []).filter(function (r) { return r.id && r.id.indexOf('seed-') !== 0; });
+      state.reviews = (res[1] || []).filter(function (rv) { return !rv.isSample; });
+      state.loading = false;
+      renderAll();
+      fitInitialView();
+    }).catch(function (err) {
+      state.loading = false;
+      state.loadError = (err && err.message) ? err.message : '알 수 없는 오류';
+      renderAll();
+      fitInitialView();
+      toast('저장된 데이터를 불러오지 못했어요: ' + state.loadError, 'error', 5000);
+    });
+  }
+
+  /* ======================================================================== */
+  /* 이벤트 바인딩                                                            */
+  /* ======================================================================== */
+
+  function bindEvents() {
+    /* 검색 */
+    dom.searchInput.addEventListener('input', function () {
+      state.query = dom.searchInput.value;
+      state.view = 'list';
+      state.selectedId = null;
+      renderAll();
+    });
+    dom.searchInput.addEventListener('focus', function () {
+      if (isMobile() && !state.sheetExpanded) setSheetExpanded(true);
+    });
+    dom.searchClear.addEventListener('click', function () {
+      dom.searchInput.value = '';
+      state.query = '';
+      state.view = 'list';
+      state.selectedId = null;
+      renderAll();
+      try { dom.searchInput.focus(); } catch (e) { /* 무시 */ }
+    });
+
+    /* 필터 칩 */
+    dom.chips.addEventListener('click', function (e) {
+      var chip = e.target.closest ? e.target.closest('.chip') : null;
+      if (!chip) return;
+      var key = chip.getAttribute('data-filter');
+      if (!key) return;
+      if (state.filters[key]) delete state.filters[key];
+      else state.filters[key] = true;
+      state.view = 'list';
+      state.selectedId = null;
+      renderAll();
+    });
+
+    dom.resetFilters.addEventListener('click', resetAllFilters);
+
+    /* 정렬 */
+    dom.sortSelect.addEventListener('change', function () {
+      var value = dom.sortSelect.value;
+      if (value === 'distance' && !state.userLocation) {
+        toast('내 위치를 먼저 확인해 주세요. 지도 오른쪽의 [◎ 내 위치] 버튼을 눌러 주세요.', 'warn');
+        dom.sortSelect.value = state.sort;
+        return;
+      }
+      state.sort = value;
+      renderAll();
+    });
+
+    /* 결과 수 클릭 → 모바일에서 드로어 펼치기 */
+    dom.resultCount.addEventListener('click', function () {
+      if (isMobile() && !state.sheetExpanded) setSheetExpanded(true);
+    });
+
+    /* 모바일 드로어 핸들 */
+    dom.sheetHandle.addEventListener('click', function () {
+      setSheetExpanded(!state.sheetExpanded);
+    });
+
+    /* 지도 버튼들 */
+    dom.locateBtn.addEventListener('click', locateUser);
+    dom.addBtn.addEventListener('click', startPickMode);
+    dom.pickConfirm.addEventListener('click', function () {
+      if (!tempMarker) {
+        toast('먼저 지도를 클릭해 위치를 지정해 주세요.', 'warn');
+        return;
+      }
+      var p = tempMarker.getLatLng();
+      openAddRestroomModal({ lat: p.lat, lng: p.lng });
+    });
+    dom.pickCancel.addEventListener('click', function () {
+      cancelPickMode();
+      toast('위치 선택을 취소했어요.', 'info');
+    });
+
+    /* 모드 배지 · 안내 */
+    dom.modeBadge.addEventListener('click', openInfoModal);
+    dom.infoBtn.addEventListener('click', openInfoModal);
+
+    /* 모달 닫기 (배경 · X 버튼) */
+    dom.modalRoot.addEventListener('click', function (e) {
+      var target = e.target.closest ? e.target.closest('[data-modal-close]') : null;
+      if (target) closeModal();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (modalInfo.open) {
+        if (e.key === 'Escape') { e.preventDefault(); closeModal(); return; }
+        trapTabKey(e);
+        if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'radio') {
+          var primary = dom.modalBody.querySelector('[data-primary="true"]');
+          if (primary) { e.preventDefault(); primary.click(); }
+        }
+        return;
+      }
+      if (e.key === 'Escape' && state.pickMode) {
+        cancelPickMode();
+      }
+    });
+
+    /* 반응형 */
+    var onResize = function () {
+      updateSheetPeek();
+      renderModeBadge();
+      if (map) {
+        setTimeout(function () { if (map) map.invalidateSize(); }, 60);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    var onMqChange = function () {
+      if (!isMobile()) {
+        state.sheetExpanded = false;
+        dom.panel.classList.remove('sheet-expanded');
+        dom.sheetHandle.setAttribute('aria-expanded', 'false');
+      } else {
+        setSheetExpanded(false);
+      }
+      onResize();
+      renderModeBadge();
+    };
+    if (mobileMq.addEventListener) mobileMq.addEventListener('change', onMqChange);
+    else if (mobileMq.addListener) mobileMq.addListener(onMqChange);
+  }
+
+  /* ======================================================================== */
+  /* 초기화                                                                   */
+  /* ======================================================================== */
+
+  function cacheDom() {
+    dom = {
+      panel: $('panel'),
+      panelControls: document.querySelector('.panel-controls'),
+      sheetHandle: $('sheetHandle'),
+      sheetLabel: $('sheetLabel'),
+      searchInput: $('searchInput'),
+      searchClear: $('searchClear'),
+      chips: $('filterChips'),
+      resultCount: $('resultCount'),
+      resetFilters: $('resetFilters'),
+      sortSelect: $('sortSelect'),
+      listView: $('listView'),
+      detailView: $('detailView'),
+      mapWrap: $('mapWrap'),
+      pickBanner: $('pickBanner'),
+      pickText: $('pickText'),
+      pickCoords: $('pickCoords'),
+      pickConfirm: $('pickConfirm'),
+      pickCancel: $('pickCancel'),
+      addBtn: $('addBtn'),
+      locateBtn: $('locateBtn'),
+      modeBadge: $('modeBadge'),
+      modeBadgeText: $('modeBadgeText'),
+      infoBtn: $('infoBtn'),
+      toastRoot: $('toastRoot'),
+      modalRoot: $('modalRoot'),
+      modalTitle: $('modalTitle'),
+      modalBody: $('modalBody'),
+      brandTitle: $('brandTitle')
+    };
+  }
+
+  function init() {
+    cacheDom();
+    if (CFG.APP_NAME) {
+      dom.brandTitle.textContent = CFG.APP_NAME;
+      document.title = CFG.APP_NAME + ' — 깨끗한 화장실 찾기';
+    }
+
+    renderModeBadge();
+    bindEvents();
+    initMap();
+
+    if (!STORE) {
+      state.loading = false;
+      state.loadError = '저장소 모듈을 불러오지 못했어요.';
+      renderAll();
+      toast('저장소 모듈을 불러오지 못했어요. 새로고침해 주세요.', 'error', 5000);
+      return;
+    }
+
+    updateSheetPeek();
+    renderAll(); // 로딩 상태 먼저 표시
+
+    Promise.all([STORE.getRestrooms(), STORE.getReviews()]).then(function (res) {
+      state.userRestrooms = (res[0] || []).filter(function (r) { return r.id && r.id.indexOf('seed-') !== 0; });
+      state.reviews = (res[1] || []).filter(function (rv) { return !rv.isSample; });
+      state.loading = false;
+      renderAll();
+      fitInitialView();
+      requestAnimationFrame(updateSheetPeek);
+    }).catch(function (err) {
+      state.loading = false;
+      state.loadError = (err && err.message) ? err.message : '알 수 없는 오류';
+      renderAll();
+      fitInitialView();
+      toast('저장된 데이터를 불러오지 못했어요: ' + state.loadError, 'error', 5000);
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

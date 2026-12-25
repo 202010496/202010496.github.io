@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>안산 화장실 맵 — 깨끗한 화장실 찾기</title>
+  <meta name="description" content="안산 상가·공중화장실의 청결도와 리뷰를 지도에서 확인하고 직접 남기는 커뮤니티 지도. 급똥 긴급 모드, 카공 추천 필터 지원.">
+  <meta name="theme-color" content="#0f9d8a">
+  <meta property="og:title" content="안산 화장실 맵">
+  <meta property="og:description" content="안산 상가·공중화장실의 청결도를 지도에서 확인하고 리뷰를 남겨 보세요.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f9d8a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%9A%BB%3C/text%3E%3C/svg%3E">
+
+  <!-- Pretendard (실패 시 styles.css의 시스템 산세리프 폴백 사용) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <!-- Leaflet + OpenStreetMap (API 키 불필요) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="styles.css">
+
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script defer src="config.js"></script>
+  <script defer src="seed-data.js"></script>
+  <script defer src="storage.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">🚻</span>
+        <div class="brand-text">
+          <h1 id="brandTitle">안산 화장실 맵</h1>
+          <p>깨끗한 칸 찾는 지도</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="modeBadge" class="mode-badge" type="button" title="저장 방식 안내 보기">
+          <span class="mode-dot" aria-hidden="true"></span>
+          <span id="modeBadgeText">저장 모드 확인 중</span>
+        </button>
+        <button id="infoBtn" class="icon-btn" type="button" aria-label="이용 안내와 핀 색상 기준" title="이용 안내">?</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <!-- 좌측 패널(데스크톱) / 하단 드로어(모바일) -->
+      <aside id="panel" class="panel" aria-label="화장실 목록과 상세 정보">
+        <button id="sheetHandle" class="sheet-handle" type="button" aria-label="목록 펼치기 또는 접기" aria-expanded="false">
+          <span class="sheet-grip" aria-hidden="true"></span>
+          <span class="sheet-label" id="sheetLabel">목록 · 필터</span>
+        </button>
+
+        <div class="panel-controls">
+          <div class="search-row">
+            <div class="search-box">
+              <span class="search-icon" aria-hidden="true">🔍</span>
+              <input id="searchInput" type="search" placeholder="장소명·동네·태그 검색 (예: 비데, 고잔동)" autocomplete="off" enterkeyhint="search" aria-label="장소명, 동네, 태그 검색">
+              <button id="searchClear" class="search-clear" type="button" aria-label="검색어 지우기" hidden>✕</button>
+            </div>
+          </div>
+
+          <div class="chips" id="filterChips" role="group" aria-label="빠른 필터">
+            <button class="chip chip--urgent" type="button" data-filter="urgent" aria-pressed="false">🚨 급똥 긴급</button>
+            <button class="chip" type="button" data-filter="study" aria-pressed="false">☕ 카공 추천</button>
+            <button class="chip" type="button" data-filter="bidet" aria-pressed="false">비데</button>
+            <button class="chip" type="button" data-filter="separate" aria-pressed="false">남녀분리</button>
+            <button class="chip" type="button" data-filter="tissue" aria-pressed="false">휴지 비치</button>
+            <button class="chip" type="button" data-filter="nopass" aria-pressed="false">비밀번호 없음</button>
+            <button class="chip" type="button" data-filter="open" aria-pressed="false">개방형/공중</button>
+          </div>
+
+          <div class="list-bar">
+            <span class="result-count" id="resultCount" aria-live="polite">불러오는 중…</span>
+            <div class="list-bar-right">
+              <button id="resetFilters" class="text-btn" type="button" hidden>초기화</button>
+              <label class="sort-wrap" for="sortSelect">
+                <span>정렬</span>
+                <select id="sortSelect" aria-label="정렬 기준">
+                  <option value="rating">평점 높은 순</option>
+                  <option value="reviews">리뷰 많은 순</option>
+                  <option value="name">이름순</option>
+                  <option value="distance" disabled>가까운 순 (내 위치)</option>
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-body">
+          <div id="listView" class="list-view"></div>
+          <section id="detailView" class="detail-view" aria-label="화장실 상세" hidden></section>
+        </div>
+      </aside>
+
+      <!-- 지도 -->
+      <section id="mapWrap" class="map-wrap" aria-label="안산 화장실 지도">
+        <div id="map"></div>
+
+        <div id="mapFallback" class="map-fallback" hidden>
+          <p><strong>지도를 불러오지 못했어요.</strong></p>
+          <p>인터넷 연결을 확인한 뒤 새로고침해 주세요. 목록과 리뷰 기능은 아래 패널에서 그대로 사용할 수 있어요.</p>
+        </div>
+
+        <div class="map-legend" id="mapLegend" aria-label="핀 색상 기준">
+          <span class="legend-item"><i class="legend-dot legend-dot--green"></i>4.0~5.0 쾌적</span>
+          <span class="legend-item"><i class="legend-dot legend-dot--yellow"></i>2.5~3.9 보통</span>
+          <span class="legend-item"><i class="legend-dot legend-dot--red"></i>1.0~2.4 주의</span>
+          <span class="legend-item"><i class="legend-dot legend-dot--gray"></i>리뷰 없음</span>
+        </div>
+
+        <button id="locateBtn" class="map-btn locate-btn" type="button" title="내 위치 찾기" aria-label="내 위치 찾기">
+          <span class="locate-icon" aria-hidden="true">◎</span><span>내 위치</span>
+        </button>
+
+        <div id="pickBanner" class="pick-banner" hidden role="status">
+          <p id="pickText">지도를 클릭해 화장실 위치를 지정하세요. 핀을 끌어 옮길 수도 있어요.</p>
+          <p id="pickCoords" class="pick-coords"></p>
+          <div class="pick-actions">
+            <button id="pickConfirm" class="btn btn-primary btn-sm" type="button">이 위치로 등록</button>
+            <button id="pickCancel" class="btn btn-ghost btn-sm" type="button">취소</button>
+          </div>
+        </div>
+
+        <button id="addBtn" class="fab" type="button"><span aria-hidden="true">＋</span> 화장실 추가</button>
+      </section>
+    </main>
+  </div>
+
+  <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+  <div id="modalRoot" class="modal-root" hidden>
+    <div class="modal-backdrop" data-modal-close></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 id="modalTitle"></h2>
+        <button class="icon-btn" type="button" data-modal-close aria-label="닫기">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <noscript>
+    <div class="noscript">이 사이트는 자바스크립트가 필요합니다. 브라우저 설정에서 자바스크립트를 켜 주세요.</div>
+  </noscript>
+</body>
+</html>
