@@ -1423,6 +1423,8 @@
       if (!Array.isArray(list)) return;
       list.forEach(function (p) {
         if (!p || PLACE_SKIP_TYPES[p.type]) return;
+        /* '안산시' 같은 넓은 행정구역 이름은 결과에서 뺍니다. */
+        if (p.kind === 'place' && /^(city|county|state|region|country|municipality)$/.test(p.type)) return;
         var key = placeResultKey(p);
         if (seen[key]) return;
         seen[key] = true;
