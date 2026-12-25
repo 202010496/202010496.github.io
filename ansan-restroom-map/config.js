@@ -11,8 +11,8 @@
  *    - 자세한 설정 방법은 README.md 및 supabase_schema.sql 참고.
  */
 window.APP_CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_aG715_seej291DC89fDvBg_e1RSq1_n',
 
   /* 지도 기본 중심 좌표 (안산 중앙역·고잔역 주변) */
   DEFAULT_CENTER: [37.3155, 126.8335],
