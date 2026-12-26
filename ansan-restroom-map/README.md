@@ -4,7 +4,7 @@
 빌드 도구 없이 `index.html`을 그대로 열거나 GitHub Pages에 올리면 바로 동작하고, 원하면 Supabase 무료 프로젝트와 연결해 **모든 방문자가 같은 리뷰를 공유**하게 만들 수 있습니다.
 
 - 서비스 주소: <https://202010496.github.io/ansan-restroom-map/> (URL 경로는 안산 전용 시절 그대로 `ansan-restroom-map/`을 유지)
-- 지도: Leaflet + OpenStreetMap 타일 (API 키 불필요)
+- 지도: **카카오맵 JavaScript SDK** (Kakao Maps JS SDK · 타일·건물명·로고까지 카카오맵 그대로 · `config.js`의 공개 JavaScript 키로 SDK 자동 로드, 실패 시 안내 배너)
 - 범위: 전국 — 이름·주소·태그 검색과 장소 검색(카카오 지도 → 실패 시 OpenStreetMap)이 전국을 대상으로 동작하고, 지도를 옮겨 전국 어디든 화장실을 등록할 수 있습니다. (초기 등록 15곳은 경기 안산시에 모여 있습니다)
 - 저장: 기본 `localStorage` → `config.js`에 Supabase URL/anon key를 넣으면 자동으로 공유 DB 모드
 - 디자인: 모바일 우선 반응형 (데스크톱 = 좌측 목록 패널 + 우측 지도 / 모바일 = 전체 지도 + 하단 드로어)
@@ -16,11 +16,11 @@
 
 ```
 ansan-restroom-map/
-├── index.html          # 화면 마크업 (Leaflet·Pretendard CDN, 스크립트 로드)
+├── index.html          # 화면 마크업 (Pretendard CDN, 스크립트 로드 · 카카오맵 SDK는 app.js가 동적 로드)
 ├── styles.css          # 전체 스타일 (모바일 드로어 포함)
 ├── app.js              # 지도·핀·검색·필터·리뷰·등록 모달 등 앱 로직 (관리자 코드 없음)
 ├── storage.js          # 저장소 어댑터 (localStorage ↔ Supabase REST, 공개 제출 게이트웨이)
-├── config.js           # Supabase URL/anon key, 카카오 검색 프록시 URL, 지도 기본 중심 좌표 (비밀 키 없음)
+├── config.js           # Supabase URL/anon key, 카카오 장소 검색 프록시 URL, 카카오맵 JavaScript 키(공개), 지도 기본 중심 좌표 (비밀 키 없음)
 ├── seed-data.js        # 초기 등록 15곳의 실제 좌표·주소 + (별도) 체험용 샘플 리뷰
 ├── admin.html          # 관리자 전용 페이지 (운영자 전용 링크 · noindex, 메인 페이지와 분리)
 ├── admin.js            # 관리자 페이지 스크립트 (admin-api 호출 · 로그인 · 신고/화장실/리뷰 관리)
@@ -130,6 +130,15 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 - 앱은 이 함수를 **1순위**로 호출하고, 장애·타임아웃·빈 결과일 때만 기존 OpenStreetMap(Photon·Nominatim)으로 자동 폴백합니다.
 - 쿼터: 카카오맵 API는 개발자 계정 기준 첫 번째 활성화 앱에만 무료 쿼터 제공(이 프로젝트의 앱 `화장실 맵`에 적용). 유료 전환·비즈월렛 연결은 하지 않았습니다.
 
+### 지도 — 카카오맵 JavaScript SDK
+
+- 앱 ID `1710990`(`화장실 맵`)의 **JavaScript 키**를 `config.js`의 `KAKAO_JS_KEY`에 둡니다. JavaScript 키는 웹 소스에 그대로 노출되는 **공개 프론트엔드 키**이며, REST API 키·어드민 키·클라이언트 시크릿은 코드·저장소·README 어디에도 넣지 않습니다.
+- `app.js`가 `https://dapi.kakao.com/v2/maps/sdk.js?appkey=<KAKAO_JS_KEY>&autoload=false` 스크립트를 동적으로 넣고 `kakao.maps.load(callback)` 후 지도를 만듭니다. SDK 스크립트 로드 실패·초기화 시간 초과(15초)·초기화 예외 시 지도 자리에 `#mapFallback` 안내 배너가 뜨고, 목록·리뷰 기능은 그대로 동작합니다.
+- JavaScript SDK 도메인(Kakao Developers → 앱 → 플랫폼 키 → JavaScript 키): `https://help-wc.vercel.app`, `https://202010496.github.io`. 카카오맵 사용 설정 ON(무료 쿼터 제공 앱).
+- 구현: `kakao.maps.Map`(지도 왼쪽 위 `+`/`−` 줌 버튼은 `map.setLevel`로 동작) · 화장실 핀은 `kakao.maps.CustomOverlay`(기존 청결도 색상·점수 원형 핀 `.pin`, 선택 시 `zIndex` 상승 + `.pin--selected`) · 내 위치 파란 점 `CustomOverlay` + 정확도 원 `kakao.maps.Circle` · 등록 위치 선택 핀 `CustomOverlay`(포인터 드래그로 이동, `map.getProjection().coordsFromContainerPoint`로 좌표 계산) · 장소 검색 결과는 핀 + 말풍선을 한 `CustomOverlay`로 올리고 `map.jump(좌표, 레벨 2)`로 이동.
+- 확대 수준: 기존 Leaflet 줌(숫자가 클수록 가까움)은 카카오맵 레벨(1=가장 가까움 ~ 14)로 `19 - zoom` 변환합니다. 첫 전체 보기는 `map.setBounds(bounds, padding)` 후 최대 레벨 3(= 기존 zoom 16)으로 제한, 화장실 선택 `jump` 레벨 3, 장소 선택 `jump` 레벨 2(= 기존 zoom 17)입니다.
+- 첫 로드 시 실시간 공유 DB(`restrooms`)와 초기 등록 15곳을 합친 핀을 한 화면에 맞춰 보여 주며, 필터·검색 때마다 `renderMarkers`가 오버레이를 다시 그립니다.
+
 ---
 
 ## 5. 기능 정리
@@ -139,7 +148,7 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 | 초기 등록 위치 15곳 | 2026-12-25 Kakao Map·Google Maps 검색(`maps places` / `maps geocode`)으로 확인한 실제 위치·주소. **리뷰·평점은 넣지 않아** 전부 회색(미평가)로 시작하고 카드·상세에 `초기 등록` 배지와 안내가 붙습니다. |
 | 핀 색상 | 평균 평점 4.0~5.0 초록(쾌적) / 2.5~3.9 노랑(보통) / 1.0~2.4 빨강(주의) / 리뷰 없음 회색(미평가). 핀 안에 평균 점수(없으면 `–`) 표시. |
 | 검색 | 장소명·동네·주소·태그(예: `비데`, `카공 추천`)·유형(기타 직접 입력 이름 포함)·출입 방식을 실시간 검색 (공백 무시, AND). 전국이 대상입니다. 검색어를 입력하면 등록된 화장실 아래 **`지도에서 찾은 장소`** 섹션에 카카오 지도(실패 시 OpenStreetMap) 장소 검색 결과도 함께 표시됩니다. |
-| 지도에서 찾은 장소 | 검색어 입력 시 450ms 디바운스(Enter는 즉시 검색)로 **카카오 로컬 키워드 검색 프록시(`kakao-search`)**를 먼저 호출하고, 장애·미응답 시에만 OpenStreetMap(Photon·Nominatim)으로 폴백해 **전국** 장소를 최대 10개까지 보여 줍니다. 내 위치(없으면 현재 지도 중심)를 기준으로 가까운 곳을 먼저 보여 주며(일반 명칭 검색은 주변 거리순, `강남역`·`제주공항`처럼 특정 장소 검색은 정확도순), 거리 표시와 결과 선택(지도 `flyTo` zoom 17 · 검색 핀·팝업 · `여기에 화장실 등록` 시 장소명·주소·동네·유형 미리 채움)은 동일합니다. (같은 검색어+중심 좌표는 메모리 캐시, Nominatim은 1.1초 간격으로 직렬 요청, `countrycodes=kr`, 대한민국 범위 밖 결과 제외) |
+| 지도에서 찾은 장소 | 검색어 입력 시 450ms 디바운스(Enter는 즉시 검색)로 **카카오 로컬 키워드 검색 프록시(`kakao-search`)**를 먼저 호출하고, 장애·미응답 시에만 OpenStreetMap(Photon·Nominatim)으로 폴백해 **전국** 장소를 최대 10개까지 보여 줍니다. 내 위치(없으면 현재 지도 중심)를 기준으로 가까운 곳을 먼저 보여 주며(일반 명칭 검색은 주변 거리순, `강남역`·`제주공항`처럼 특정 장소 검색은 정확도순), 거리 표시와 결과 선택(카카오맵 `jump` 레벨 2 = zoom 17 · 검색 핀·말풍선 · `여기에 화장실 등록` 시 장소명·주소·동네·유형 미리 채움)은 동일합니다. (같은 검색어+중심 좌표는 메모리 캐시, Nominatim은 1.1초 간격으로 직렬 요청, `countrycodes=kr`, 대한민국 범위 밖 결과 제외) |
 | 유형 | `공중화장실`, `공공기관`(시청·주민센터·도서관·보건소 등), `지하철·터미널`, `공원·야외시설`, `백화점·대형마트`, `상가`, `카페·음식점`, `기타 (직접 입력)` 8종 |
 | 필터 칩 | `🚨 급똥 긴급`(리뷰 있고 평균 3.5점 이상, 자유 개방·손님 전용을 먼저 정렬), `☕ 카공 추천`, `비데`, `남녀분리`, `휴지 비치`, `비밀번호 없음`, `개방형/공중` |
 | 내 위치 | GPS 위치 확인 후 지도에 파란 점 표시, `가까운 순` 정렬·카드 거리 표시, 권한 거부·실패 시 토스트 안내. 첫 화면의 검색창 아래 안내와 이용 안내 모달에서 지도 오른쪽 `◎ 내 위치` 버튼으로 내 주변으로 바로 이동할 수 있음을 안내합니다. |
@@ -161,7 +170,7 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 
 ### XSS 방지
 
-모든 사용자 입력(장소명, 메모, 닉네임, 한줄평, 비밀번호 힌트, 태그, 기타 유형 직접 입력값 등)과 외부 장소 검색(카카오 지도·OpenStreetMap) 결과의 장소명·주소도 `textContent`와 DOM API로만 렌더링합니다. `innerHTML`에 사용자 값을 넣는 코드는 없습니다. (유일하게 문자열 HTML을 쓰는 곳은 Leaflet 핀 아이콘이며, 여기에는 계산된 숫자와 고정 클래스만 escape를 거쳐 들어갑니다.)
+모든 사용자 입력(장소명, 메모, 닉네임, 한줄평, 비밀번호 힌트, 태그, 기타 유형 직접 입력값 등)과 외부 장소 검색(카카오 지도·OpenStreetMap) 결과의 장소명·주소도 `textContent`와 DOM API로만 렌더링합니다. `innerHTML`에 사용자 값을 넣는 코드는 없습니다. 지도 핀·말풍선(`CustomOverlay`)도 HTML 문자열이 아니라 `document.createElement`/`textContent`로 만든 DOM 노드를 그대로 넘깁니다.
 
 ---
 
@@ -208,6 +217,8 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 
 실제 로컬 HTTP 서버 + Chromium(Playwright)으로 렌더링·지도 로드·핀 색상·필터·리뷰 작성·화장실 등록·내 위치 흐름을 확인하며 캡처한 이미지입니다. 일부 이미지에는 검증을 위해 입력한 임시 테스트 데이터(예: `테스트 상가 화장실`, `테스터`, `방문자`)가 보일 수 있으며 실제 서비스 데이터가 아닙니다.
 
+> 아래 `preview/` 이미지는 2026-12-25까지의 **Leaflet 지도 시절** 캡처입니다. 2026-12-26 카카오맵 JavaScript SDK 전환 이후의 화면은 `scratch/help-wc-kakao-map/`(로컬 검증 캡처)과 `browser/help-wc-kakao-map-live*.png`(라이브 캡처, `browser/`는 48시간 후 정리)를 참고하세요.
+
 - 데스크톱 (1440×900)
   - `desktop-01-initial.png` — 첫 화면 (초기 등록 15곳 · 전부 미평가 회색 핀)
   - `desktop-02-sample.png` — 체험용 샘플 모드 (초록 6 / 노랑 5 / 빨강 4)
@@ -240,9 +251,9 @@ gh api -X POST repos/:owner/ansan-restroom-map/pages -f source[branch]=main -f s
 
 ## 9. 라이선스·출처
 
-- 지도 타일: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors (ODbL), 표시는 지도 오른쪽 아래에 자동으로 나옵니다.
-- 지도 라이브러리: Leaflet 1.9.4 (BSD-2-Clause)
+- 지도 지도타일·건물명·로고: © **Kakao** (카카오맵 JavaScript SDK가 지도 위에 로고·저작권 표시를 자동으로 그립니다. SDK 도메인 제한으로 이 사이트가 아닌 곳에서는 키가 동작하지 않습니다.)
+- 지도 라이브러리: Kakao Maps JavaScript SDK (v2/maps/sdk.js · `autoload=false`) — Leaflet·OpenStreetMap 타일은 제거했습니다.
 - 폰트: Pretendard (SIL Open Font License 1.1)
-- 위치·주소 조회: Kakao Map, Google Maps (2026-12-25 기준)
+- 위치·주소 초기 조회: Kakao Map, Google Maps (2026-12-25 기준)
 - 장소 검색: [카카오 로컬 API(키워드로 장소 검색)](https://developers.kakao.com/docs/ko/local/dev-guide#search-by-keyword) (Supabase Edge Function `kakao-search` 프록시 경유) → 장애 시 [Photon](https://photon.komoot.io/) (komoot, ODbL 1.0 데이터 기반) · [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/) (© OpenStreetMap contributors, ODbL). 검색 결과는 실제 매장·개방 정보와 다를 수 있습니다.
 - 참고: 라이브 DB(`vvpbntrgbttkvkkzofmh`)에는 초기 시드 15곳이 `seed-...` id로 들어가 있으며, 앱은 로드할 때 `seed-`로 시작하는 행을 목록에서 걸러 `seed-data.js`만 보여 줍니다.

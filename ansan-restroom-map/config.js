@@ -14,7 +14,15 @@ window.APP_CONFIG = {
   SUPABASE_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_aG715_seej291DC89fDvBg_e1RSq1_n',
 
+  /* 카카오맵 JavaScript SDK 키 (프런트엔드 공개용 키)
+   * · 지도는 카카오맵 JavaScript SDK(v2/maps/sdk.js)로 표시하며, app.js가 이 키로 SDK를 동적으로 불러옵니다.
+   * · 이 키는 웹페이지 소스에 그대로 노출되는 공개 키입니다. (Kakao Developers 콘솔 → 앱 → 플랫폼 키 → JavaScript 키)
+   * · 이 사이트가 동작하는 도메인(https://help-wc.vercel.app, https://202010496.github.io)만 JavaScript SDK 도메인에 등록되어 있습니다.
+   * · REST API 키·네이티브 앱 키·클라이언트 시크릿 같은 비밀 키는 여기에 넣지 않습니다. (장소 검색은 Supabase Edge Function kakao-search 프록시 사용) */
+  KAKAO_JS_KEY: 'd85b4bf46d888c9c40be41bb4961669d',
+
   /* 지도 기본 중심 좌표 (초기 등록 15곳이 모여 있는 안산 중앙역·고잔역 주변 — 첫 로드 때 등록된 화장실이 한눈에 보이게 함) */
+  /* DEFAULT_ZOOM은 기존 Leaflet 줌 기준 값이며, 카카오맵 레벨(1=가장 가까움 ~ 14)로는 19 - zoom으로 변환합니다. (14 → 레벨 5) */
   DEFAULT_CENTER: [37.3155, 126.8335],
   DEFAULT_ZOOM: 14,
 

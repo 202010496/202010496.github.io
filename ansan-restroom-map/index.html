@@ -13,11 +13,9 @@
 
   <!-- Pretendard (실패 시 styles.css의 시스템 산세리프 폴백 사용) -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <!-- Leaflet + OpenStreetMap (API 키 불필요) -->
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="styles.css">
 
-  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <!-- 지도: 카카오맵 JavaScript SDK (config.js의 KAKAO_JS_KEY로 app.js가 자동 로드 · 실패 시 안내 배너) -->
   <script defer src="config.js"></script>
   <script defer src="seed-data.js"></script>
   <script defer src="storage.js"></script>
@@ -97,9 +95,14 @@
       <section id="mapWrap" class="map-wrap" aria-label="전국 화장실 지도">
         <div id="map"></div>
 
-        <div id="mapFallback" class="map-fallback" hidden>
+        <div id="zoomControl" class="zoom-control" role="group" aria-label="지도 확대·축소">
+          <button id="zoomInBtn" class="zoom-btn" type="button" aria-label="지도 확대" title="확대" disabled>＋</button>
+          <button id="zoomOutBtn" class="zoom-btn" type="button" aria-label="지도 축소" title="축소" disabled>－</button>
+        </div>
+
+        <div id="mapFallback" class="map-fallback" hidden role="alert">
           <p><strong>지도를 불러오지 못했어요.</strong></p>
-          <p>인터넷 연결을 확인한 뒤 새로고침해 주세요. 목록과 리뷰 기능은 아래 패널에서 그대로 사용할 수 있어요.</p>
+          <p>인터넷 연결을 확인하고, 광고 차단 프로그램이 카카오맵(<code>dapi.kakao.com</code>)을 막고 있지 않은지 확인한 뒤 새로고침해 주세요. 목록과 리뷰 기능은 아래 패널에서 그대로 사용할 수 있어요.</p>
         </div>
 
         <div class="map-legend" id="mapLegend" aria-label="핀 색상 기준">

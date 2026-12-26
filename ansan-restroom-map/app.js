@@ -1,7 +1,7 @@
 /*
  * 화장실 맵 — app.js
  * ---------------------------------------------------------------------------
- * · 지도: Leaflet + OpenStreetMap (커스텀 원형 점수 핀)
+ * · 지도: 카카오맵 JavaScript SDK (kakao.maps · 커스텀 원형 점수 핀)
  * · 데이터: seed-data.js(초기 등록 15곳) + storage.js(localStorage 또는 Supabase REST)
  * · 보안: 사용자 입력은 전부 textContent / DOM API로만 렌더링합니다.
  *         (innerHTML에 사용자 값을 넣는 곳이 없습니다. 유일하게 문자열 HTML을 쓰는 곳은
@@ -77,8 +77,19 @@
     open: '개방형/공중'
   };
 
-  var OSM_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-  var OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors';
+  /* 카카오맵 JavaScript SDK — 지도 축척 레벨(1 = 가장 가까움 ~ 14 = 가장 넓음).
+     기존 Leaflet 줌(숫자가 클수록 가까움)과 바꿀 때는 19 - zoom을 씁니다. (예: zoom 16 → 레벨 3, 17 → 레벨 2, 14 → 레벨 5) */
+  var KAKAO_LEVEL_MIN = 1;
+  var KAKAO_LEVEL_MAX = 14;
+  var KAKAO_FIT_MAX_LEVEL = 3;     /* 첫 전체 보기 최대 확대 (= 기존 fitBounds maxZoom 16) */
+  var KAKAO_FOCUS_LEVEL = 3;       /* 화장실 선택·내 위치 이동 시 레벨 (= 기존 zoom 16 이상) */
+  var KAKAO_PLACE_LEVEL = 2;       /* 장소 검색 결과 선택 시 레벨 (= 기존 zoom 17) */
+
+  function levelForZoom(zoom) {
+    var n = Math.round(19 - Number(zoom));
+    if (!isFinite(n)) n = 5;
+    return Math.max(KAKAO_LEVEL_MIN, Math.min(KAKAO_LEVEL_MAX, n));
+  }
 
   /* ======================================================================== */
   /* 상태                                                                     */
@@ -99,6 +110,7 @@
     loading: true,
     loadError: '',
     didFit: false,
+    pendingFit: false,       // 지도(SDK) 준비 전에 전체 보기를 요청했는지
     placeStatus: 'idle',    // 'idle' | 'loading' | 'done' | 'error'
     placeQuery: '',
     placeResults: [],
@@ -111,13 +123,14 @@
   var sampleReviews = loadSampleReviews();
   var statsById = {};
 
-  /* 지도 관련 */
+  /* 지도 관련 (카카오맵 JavaScript SDK) */
   var map = null;
-  var markerLayer = null;
-  var markers = {};
-  var userMarker = null;
-  var userCircle = null;
-  var tempMarker = null;
+  var mapReady = false;
+  var markerOverlays = {};   // 화장실 id → kakao.maps.CustomOverlay
+  var userOverlay = null;    // 내 위치 파란 점
+  var userCircle = null;     // 내 위치 정확도 원
+  var tempOverlay = null;    // 등록 위치 선택 핀
+  var tempPos = null;        // 선택한 위치 (kakao.maps.LatLng)
 
   /* DOM 캐시 */
   var dom = {};
@@ -451,69 +464,178 @@
   }
 
   /* ======================================================================== */
-  /* 지도 (Leaflet + OSM)                                                     */
+  /* 지도 (카카오맵 JavaScript SDK)                                            */
   /* ======================================================================== */
 
-  function initMap() {
-    if (typeof window.L === 'undefined') {
-      $('mapFallback').hidden = false;
-      return false;
+  function showMapFallback(show) {
+    var node = $('mapFallback');
+    if (node) node.hidden = !show;
+  }
+
+  /* 카카오맵 SDK 동적 로드 — sdk.js?appkey=...&autoload=false → kakao.maps.load(callback) */
+  function loadKakaoMaps(done) {
+    var key = (typeof CFG.KAKAO_JS_KEY === 'string') ? CFG.KAKAO_JS_KEY.trim() : '';
+    if (!key) { done(false, 'KAKAO_JS_KEY 없음'); return; }
+    var finished = false;
+    function finish(ok, reason) {
+      if (finished) return;
+      finished = true;
+      done(ok, reason);
     }
-    try {
-      var center = Array.isArray(CFG.DEFAULT_CENTER) && CFG.DEFAULT_CENTER.length === 2 ? CFG.DEFAULT_CENTER : [37.3155, 126.8335];
-      var zoom = typeof CFG.DEFAULT_ZOOM === 'number' ? CFG.DEFAULT_ZOOM : 14;
-      map = window.L.map('map', { zoomControl: true, attributionControl: true });
-      map.setView(center, zoom);
-      window.L.tileLayer(OSM_URL, { maxZoom: 19, attribution: OSM_ATTRIBUTION }).addTo(map);
-      markerLayer = window.L.layerGroup().addTo(map);
-      map.on('click', function (e) {
-        if (!state.pickMode) return;
-        placeTempMarker(e.latlng.lat, e.latlng.lng);
-      });
-      return true;
-    } catch (err) {
-      console.error('지도 초기화 실패', err);
-      map = null;
-      $('mapFallback').hidden = false;
-      return false;
+
+    function start() {
+      if (!(window.kakao && window.kakao.maps && typeof window.kakao.maps.load === 'function')) {
+        finish(false, 'SDK 객체 없음');
+        return;
+      }
+      var timer = setTimeout(function () { finish(false, 'SDK 초기화 시간 초과'); }, 15000);
+      try {
+        window.kakao.maps.load(function () {
+          clearTimeout(timer);
+          finish(true);
+        });
+      } catch (err) {
+        clearTimeout(timer);
+        finish(false, (err && err.message) || 'SDK 초기화 오류');
+      }
+    }
+
+    if (window.kakao && window.kakao.maps && typeof window.kakao.maps.load === 'function') {
+      start();
+      return;
+    }
+    var script = document.createElement('script');
+    script.async = true;
+    script.src = 'https://dapi.kakao.com/v2/maps/sdk.js?appkey=' + encodeURIComponent(key) + '&autoload=false';
+    script.onload = start;
+    script.onerror = function () { finish(false, 'SDK 스크립트 로드 실패'); };
+    document.head.appendChild(script);
+  }
+
+  function initMap() {
+    if (!$('map')) return false;
+    showMapFallback(false);
+    loadKakaoMaps(function (ok, reason) {
+      if (!ok) {
+        if (reason) console.error('카카오맵 SDK 로드 실패: ' + reason);
+        showMapFallback(true);
+        return;
+      }
+      try {
+        createKakaoMap();
+      } catch (err) {
+        console.error('지도 초기화 실패', err);
+        map = null;
+        mapReady = false;
+        showMapFallback(true);
+      }
+    });
+    return true;
+  }
+
+  function createKakaoMap() {
+    var maps = window.kakao.maps;
+    var centerCfg = (Array.isArray(CFG.DEFAULT_CENTER) && CFG.DEFAULT_CENTER.length === 2) ? CFG.DEFAULT_CENTER : [37.3155, 126.8335];
+    var zoom = typeof CFG.DEFAULT_ZOOM === 'number' ? CFG.DEFAULT_ZOOM : 14;
+    var center = new maps.LatLng(Number(centerCfg[0]), Number(centerCfg[1]));
+
+    map = new maps.Map($('map'), { center: center, level: levelForZoom(zoom) });
+    maps.event.addListener(map, 'zoom_changed', updateZoomButtons);
+
+    maps.event.addListener(map, 'click', function (mouseEvent) {
+      if (!state.pickMode || !mouseEvent || !mouseEvent.latLng) return;
+      placeTempMarker(mouseEvent.latLng.getLat(), mouseEvent.latLng.getLng());
+    });
+
+    mapReady = true;
+    updateZoomButtons();
+    renderAll();
+    if (state.pendingFit) {
+      state.pendingFit = false;
+      fitInitialView();
+    }
+    if (state.userLocation) drawUserLocation();
+    if (state.pickMode) {
+      var c = map.getCenter();
+      placeTempMarker(c.getLat(), c.getLng());
+    }
+    if (state.placeSelectedId) {
+      var place = findPlaceResult(state.placeSelectedId);
+      if (place) showPlaceOnMap(place);
     }
   }
 
-  function pinIcon(r, s, selected) {
-    var color = pinColor(s);
-    var text = pinScoreText(s);
-    var cls = 'pin pin--' + color + (selected ? ' pin--selected' : '');
-    return window.L.divIcon({
-      className: 'pin-wrap',
-      html: '<span class="' + cls + '">' + escapeHtml(text) + '</span>',
-      iconSize: [38, 38],
-      iconAnchor: [19, 19]
+  /* 직접 만든 줌 컨트롤(+ / −) — 카카오맵 레벨은 숫자가 작을수록 확대 */
+  function updateZoomButtons() {
+    if (!dom.zoomInBtn || !dom.zoomOutBtn) return;
+    if (!map || !mapReady) {
+      dom.zoomInBtn.disabled = true;
+      dom.zoomOutBtn.disabled = true;
+      return;
+    }
+    var level = map.getLevel();
+    dom.zoomInBtn.disabled = level <= KAKAO_LEVEL_MIN;
+    dom.zoomOutBtn.disabled = level >= KAKAO_LEVEL_MAX;
+  }
+
+  function zoomMap(step) {
+    if (!map || !mapReady) return;
+    var next = Math.max(KAKAO_LEVEL_MIN, Math.min(KAKAO_LEVEL_MAX, map.getLevel() + step));
+    if (next === map.getLevel()) return;
+    try { map.setLevel(next, { animate: true }); } catch (err) { /* 무시 */ }
+    updateZoomButtons();
+  }
+
+  /* 화장실 핀 하나 = kakao.maps.CustomOverlay(내용: DOM 노드, 중심 기준 정렬) */
+  function makePinNode(r, s, selected, title) {
+    var pin = el('span', {
+      class: 'pin pin--' + pinColor(s) + (selected ? ' pin--selected' : ''),
+      text: pinScoreText(s),
+      attrs: { 'aria-hidden': 'true' }
     });
+    var node = el('span', {
+      class: 'pin-wrap' + (selected ? ' is-selected' : ''),
+      attrs: { role: 'button', tabindex: '0', title: title, 'aria-label': title }
+    }, pin);
+    node.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (state.pickMode) return;
+      selectRestroom(r.id);
+    });
+    node.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault();
+      if (state.pickMode) return;
+      selectRestroom(r.id);
+    });
+    return node;
   }
 
   function renderMarkers(list) {
-    if (!map || !markerLayer) return;
-    markerLayer.clearLayers();
-    markers = {};
+    if (!map || !mapReady) return;
+    var maps = window.kakao.maps;
+    Object.keys(markerOverlays).forEach(function (id) {
+      try { markerOverlays[id].setMap(null); } catch (e) { /* 무시 */ }
+    });
+    markerOverlays = {};
     list.forEach(function (item) {
       var r = item.r;
       var s = item.s;
       var selected = state.selectedId === r.id;
       var title = r.name + (s.count ? ' · 평균 ' + s.avg.toFixed(1) + '점' : ' · 미평가');
-      var marker = window.L.marker([r.lat, r.lng], {
-        icon: pinIcon(r, s, selected),
-        title: title,
-        alt: r.name,
-        keyboard: true,
-        riseOnHover: true
+      var node = makePinNode(r, s, selected, title);
+      var overlay = new maps.CustomOverlay({
+        map: map,
+        position: new maps.LatLng(Number(r.lat), Number(r.lng)),
+        content: node,
+        xAnchor: 0.5,
+        yAnchor: 0.5,
+        zIndex: selected ? 10 : 3,
+        clickable: true
       });
-      marker.on('click', function (ev) {
-        if (ev && ev.originalEvent) window.L.DomEvent.stopPropagation(ev);
-        if (state.pickMode) return;
-        selectRestroom(r.id);
-      });
-      marker.addTo(markerLayer);
-      markers[r.id] = marker;
+      node.addEventListener('mouseenter', function () { try { overlay.setZIndex(selected ? 12 : 6); } catch (e) { /* 무시 */ } });
+      node.addEventListener('mouseleave', function () { try { overlay.setZIndex(selected ? 10 : 3); } catch (e) { /* 무시 */ } });
+      markerOverlays[r.id] = overlay;
     });
   }
 
@@ -526,63 +648,96 @@
   }
 
   function fitInitialView() {
-    if (!map || state.didFit) return;
+    if (state.didFit) return;
+    if (!map || !mapReady) {
+      state.pendingFit = true;
+      return;
+    }
     state.didFit = true;
     var points = getFilteredList().map(function (item) { return [item.r.lat, item.r.lng]; });
     if (!points.length) return;
     try {
-      var bounds = window.L.latLngBounds(points);
-      var topLeft = [34, 36];
-      var bottomRight = [34, 60];
+      var maps = window.kakao.maps;
+      var bounds = new maps.LatLngBounds();
+      points.forEach(function (p) {
+        var lat = Number(p[0]);
+        var lng = Number(p[1]);
+        if (isFinite(lat) && isFinite(lng)) bounds.extend(new maps.LatLng(lat, lng));
+      });
+      if (bounds.isEmpty()) return;
+      var padTop = 34;
+      var padRight = 34;
+      var padBottom = 60;
+      var padLeft = 36;
       if (isMobile()) {
         var peek = getSheetPeekPx();
-        var size = map.getSize();
-        topLeft = [24, 58];
-        bottomRight = [24, Math.min(peek + 64, Math.round(size.y * 0.46))];
+        var container = $('map');
+        var height = (container && container.offsetHeight) ? container.offsetHeight : window.innerHeight;
+        padTop = 58;
+        padRight = 24;
+        padBottom = Math.min(peek + 64, Math.round(height * 0.46));
+        padLeft = 24;
       }
-      map.fitBounds(bounds, { paddingTopLeft: topLeft, paddingBottomRight: bottomRight, maxZoom: 16, animate: false });
+      map.setBounds(bounds, padTop, padRight, padBottom, padLeft);
+      /* 너무 가까이 붙으면 건물·동네 맥락이 사라지므로 최대 확대 레벨(3 = 기존 zoom 16)로 제한 */
+      if (map.getLevel() < KAKAO_FIT_MAX_LEVEL) map.setLevel(KAKAO_FIT_MAX_LEVEL);
     } catch (err) { /* 무시 */ }
   }
 
   function focusOnRestroom(r) {
-    if (!map) return;
-    var zoom = Math.max(map.getZoom(), 16);
-    if (isMobile()) {
-      map.setView([r.lat, r.lng], zoom, { animate: false });
-      var panelH = dom.panel ? dom.panel.offsetHeight : 0;
-      if (state.sheetExpanded && panelH > 0) {
-        map.panBy([0, Math.round(panelH / 2)], { animate: false });
+    if (!map || !mapReady) return;
+    try {
+      var maps = window.kakao.maps;
+      var targetLevel = Math.min(map.getLevel(), KAKAO_FOCUS_LEVEL);
+      var pos = new maps.LatLng(Number(r.lat), Number(r.lng));
+      if (isMobile()) {
+        map.jump(pos, targetLevel, { animate: false });
+        var panelH = dom.panel ? dom.panel.offsetHeight : 0;
+        if (state.sheetExpanded && panelH > 0) {
+          map.panBy(0, Math.round(panelH / 2));
+        }
+      } else {
+        map.jump(pos, targetLevel, { animate: true });
       }
-    } else {
-      map.setView([r.lat, r.lng], zoom, { animate: true });
-    }
+    } catch (err) { /* 무시 */ }
   }
 
   function drawUserLocation() {
-    if (!map || !state.userLocation) return;
+    if (!map || !mapReady || !state.userLocation) return;
+    var maps = window.kakao.maps;
     var lat = state.userLocation.lat;
     var lng = state.userLocation.lng;
     var acc = state.userLocation.accuracy || 0;
-    if (typeof window.L === 'undefined') return;
+    var pos = new maps.LatLng(lat, lng);
 
-    if (!userMarker) {
-      userMarker = window.L.marker([lat, lng], {
-        icon: window.L.divIcon({ className: 'user-dot-wrap', html: '<span class="user-dot"></span>', iconSize: [18, 18], iconAnchor: [9, 9] }),
-        interactive: false,
-        keyboard: false
-      }).addTo(map);
+    if (!userOverlay) {
+      userOverlay = new maps.CustomOverlay({
+        map: map,
+        position: pos,
+        content: el('span', { class: 'user-dot', attrs: { 'aria-hidden': 'true' } }),
+        xAnchor: 0.5,
+        yAnchor: 0.5,
+        zIndex: 5,
+        clickable: false
+      });
     } else {
-      userMarker.setLatLng([lat, lng]);
+      userOverlay.setPosition(pos);
     }
 
     if (!userCircle) {
-      userCircle = window.L.circle([lat, lng], {
+      userCircle = new maps.Circle({
+        map: map,
+        center: pos,
         radius: Math.max(acc, 30),
-        color: '#2b7fff', weight: 1, fillColor: '#2b7fff', fillOpacity: 0.08,
-        interactive: false
-      }).addTo(map);
+        strokeWeight: 1,
+        strokeColor: '#2b7fff',
+        strokeOpacity: 0.8,
+        fillColor: '#2b7fff',
+        fillOpacity: 0.08,
+        zIndex: 2
+      });
     } else {
-      userCircle.setLatLng([lat, lng]);
+      userCircle.setPosition(pos);
       userCircle.setRadius(Math.max(acc, 30));
     }
   }
@@ -596,32 +751,91 @@
     dom.pickCoords.textContent = text;
   }
 
+  function getTempCoords() {
+    if (!tempPos) return null;
+    return { lat: tempPos.getLat(), lng: tempPos.getLng() };
+  }
+
+  /* 임시 핀을 손가락·마우스로 끌어 옮길 수 있게 합니다 (CustomOverlay에는 드래그가 내장되어 있지 않음). */
+  function attachTempPinDrag(node) {
+    var dragging = false;
+    var pointerId = null;
+
+    function pointToLatLng(ev) {
+      var container = $('map');
+      if (!container || !map) return null;
+      try {
+        var rect = container.getBoundingClientRect();
+        var x = ev.clientX - rect.left;
+        var y = ev.clientY - rect.top;
+        var proj = map.getProjection();
+        return proj.coordsFromContainerPoint(new window.kakao.maps.Point(x, y));
+      } catch (err) {
+        return null;
+      }
+    }
+
+    node.addEventListener('pointerdown', function (ev) {
+      if (!state.pickMode) return;
+      dragging = true;
+      pointerId = ev.pointerId;
+      try { node.setPointerCapture(ev.pointerId); } catch (e) { /* 무시 */ }
+      node.classList.add('is-dragging');
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+
+    node.addEventListener('pointermove', function (ev) {
+      if (!dragging) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var ll = pointToLatLng(ev);
+      if (!ll) return;
+      tempPos = ll;
+      if (tempOverlay) tempOverlay.setPosition(ll);
+      updatePickCoords(ll.getLat(), ll.getLng());
+    });
+
+    function endDrag(ev) {
+      if (!dragging) return;
+      dragging = false;
+      node.classList.remove('is-dragging');
+      try { if (pointerId !== null) node.releasePointerCapture(pointerId); } catch (e) { /* 무시 */ }
+      if (ev) ev.stopPropagation();
+    }
+    node.addEventListener('pointerup', endDrag);
+    node.addEventListener('pointercancel', endDrag);
+    node.addEventListener('click', function (ev) { ev.stopPropagation(); });
+  }
+
   function placeTempMarker(lat, lng) {
-    if (!map || typeof window.L === 'undefined') return;
-    if (!tempMarker) {
-      tempMarker = window.L.marker([lat, lng], {
-        draggable: true,
-        keyboard: false,
-        zIndexOffset: 1200,
-        icon: window.L.divIcon({
-          className: 'temp-pin-wrap',
-          html: '<span class="temp-pin">＋</span>',
-          iconSize: [42, 42],
-          iconAnchor: [21, 21]
-        })
-      }).addTo(map);
-      tempMarker.on('dragend', function () {
-        var p = tempMarker.getLatLng();
-        updatePickCoords(p.lat, p.lng);
+    if (!map || !mapReady) return;
+    var maps = window.kakao.maps;
+    var pos = new maps.LatLng(Number(lat), Number(lng));
+    tempPos = pos;
+    if (!tempOverlay) {
+      var node = el('span', {
+        class: 'temp-pin-wrap',
+        attrs: { role: 'img', 'aria-label': '선택한 위치 핀 — 끌어서 옮길 수 있어요' }
+      }, el('span', { class: 'temp-pin', text: '＋', attrs: { 'aria-hidden': 'true' } }));
+      attachTempPinDrag(node);
+      tempOverlay = new maps.CustomOverlay({
+        map: map,
+        position: pos,
+        content: node,
+        xAnchor: 0.5,
+        yAnchor: 0.5,
+        zIndex: 15,
+        clickable: true
       });
     } else {
-      tempMarker.setLatLng([lat, lng]);
+      tempOverlay.setPosition(pos);
     }
-    updatePickCoords(lat, lng);
+    updatePickCoords(Number(lat), Number(lng));
   }
 
   function startPickMode() {
-    if (!map) {
+    if (!map || !mapReady) {
       toast('지도를 불러오지 못해 위치를 선택할 수 없어요. 인터넷 연결을 확인해 주세요.', 'warn');
       return;
     }
@@ -631,7 +845,7 @@
     dom.mapWrap.classList.add('is-picking');
     dom.pickBanner.hidden = false;
     var center = map.getCenter();
-    placeTempMarker(center.lat, center.lng);
+    placeTempMarker(center.getLat(), center.getLng());
     toast('지도를 클릭해 위치를 지정하거나, 핀을 끌어 옮겨 보세요.', 'info');
   }
 
@@ -639,10 +853,11 @@
     state.pickMode = false;
     dom.mapWrap.classList.remove('is-picking');
     dom.pickBanner.hidden = true;
-    if (tempMarker && map) {
-      map.removeLayer(tempMarker);
-      tempMarker = null;
+    if (tempOverlay && map) {
+      try { tempOverlay.setMap(null); } catch (e) { /* 무시 */ }
     }
+    tempOverlay = null;
+    tempPos = null;
   }
 
   /* ======================================================================== */
@@ -914,7 +1129,7 @@
     var footer = makeSeedFooterNote(list);
     if (footer) view.appendChild(footer);
 
-    /* 등록된 화장실 목록 아래: 지도(OpenStreetMap) 장소 검색 결과 */
+    /* 등록된 화장실 목록 아래: 지도 장소 검색 결과 */
     var placeSection = makePlaceSearchSection();
     if (placeSection) view.appendChild(placeSection);
   }
@@ -1077,9 +1292,13 @@
       el('button', {
         type: 'button', class: 'btn btn-secondary', text: '🗺️ 지도에서 보기',
         onclick: function () {
-          if (!map) { toast('지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.', 'warn'); return; }
+          if (!map || !mapReady) { toast('지도를 불러오지 못했어요. 인터넷 연결을 확인해 주세요.', 'warn'); return; }
           if (isMobile()) setSheetExpanded(false);
-          map.setView([r.lat, r.lng], Math.max(map.getZoom(), 17), { animate: true });
+          try {
+            var maps = window.kakao.maps;
+            var targetLevel = Math.min(map.getLevel(), KAKAO_PLACE_LEVEL);
+            map.jump(new maps.LatLng(Number(r.lat), Number(r.lng)), targetLevel, { animate: true });
+          } catch (err) { /* 무시 */ }
         }
       })
     ));
@@ -1195,7 +1414,7 @@
   }
 
   /* ======================================================================== */
-  /* 지도 장소 검색 (OpenStreetMap · Photon / Nominatim)                      */
+  /* 지도 장소 검색 (카카오 로컬 프록시 1순위 · OpenStreetMap Photon/Nominatim 폴백)  */
   /* ------------------------------------------------------------------------ */
   /* · 등록된 화장실(filters)과 별개로, 검색어로 실제 장소를 찾아 보여 줍니다.   */
   /* · Photon(빠른 자동완성용) + Nominatim(정확한 지명 매칭)을 함께 조회해 합칩니다.*/
@@ -1232,16 +1451,15 @@
   /* 장소 검색 거리 기준: 내 위치 → 현재 지도 중심 → 기본 중심 순 */
   function placeSearchCenter() {
     if (state.userLocation) return { lat: state.userLocation.lat, lng: state.userLocation.lng };
-    if (map) {
+    if (map && mapReady) {
       var c = map.getCenter();
-      return { lat: c.lat, lng: c.lng };
+      return { lat: c.getLat(), lng: c.getLng() };
     }
     var d = (Array.isArray(CFG.DEFAULT_CENTER) && CFG.DEFAULT_CENTER.length === 2) ? CFG.DEFAULT_CENTER : [37.3155, 126.8335];
     return { lat: d[0], lng: d[1] };
   }
 
-  var placeMarker = null;
-  var placePopup = null;
+  var placeOverlay = null;   // 장소 검색 핀 + 등록 팝업 (kakao.maps.CustomOverlay)
 
   /* OSM 값 → 앱 유형 추정 */
   var PLACE_TYPE_RULES = {
@@ -1652,14 +1870,10 @@
   }
 
   function removePlaceMarker() {
-    if (placePopup && map) {
-      try { map.closePopup(placePopup); } catch (e) { /* 무시 */ }
+    if (placeOverlay && map) {
+      try { placeOverlay.setMap(null); } catch (e) { /* 무시 */ }
     }
-    if (placeMarker && map) {
-      try { map.removeLayer(placeMarker); } catch (e) { /* 무시 */ }
-    }
-    placeMarker = null;
-    placePopup = null;
+    placeOverlay = null;
   }
 
   function cancelPlaceSearch() {
@@ -1790,33 +2004,44 @@
   }
 
   function showPlaceOnMap(place) {
-    if (!map || typeof window.L === 'undefined') return;
+    if (!map || !mapReady) return;
+    var maps = window.kakao.maps;
     removePlaceMarker();
-    var latlng = [place.lat, place.lng];
-    var icon = window.L.divIcon({
-      className: 'place-pin-wrap',
-      html: '<span class="place-pin">🔍</span>',
-      iconSize: [38, 38],
-      iconAnchor: [19, 38],
-      popupAnchor: [0, -34]
-    });
-    placeMarker = window.L.marker(latlng, {
-      icon: icon, title: place.name, alt: place.name, keyboard: false, zIndexOffset: 1500
-    }).addTo(map);
+    var pos = new maps.LatLng(Number(place.lat), Number(place.lng));
 
-    var popupNode = el('div', { class: 'place-popup' },
-      el('strong', { class: 'place-popup-name', text: place.name }),
+    var closeBtn = el('button', {
+      type: 'button', class: 'place-popup-close', text: '✕',
+      attrs: { 'aria-label': '장소 미리보기 닫기' },
+      onclick: function (ev) { ev.stopPropagation(); removePlaceMarker(); }
+    });
+    var popupNode = el('div', { class: 'place-popup', attrs: { role: 'dialog', 'aria-label': place.name + ' 정보' } },
+      el('div', { class: 'place-popup-head' },
+        el('strong', { class: 'place-popup-name', text: place.name }),
+        closeBtn
+      ),
       place.address ? el('span', { class: 'place-popup-addr', text: place.address }) : null,
       el('button', {
         type: 'button', class: 'btn btn-primary btn-sm place-popup-btn', text: '여기에 화장실 등록',
-        onclick: function () { addRestroomFromPlace(place); }
+        onclick: function (ev) { ev.stopPropagation(); addRestroomFromPlace(place); }
       })
     );
-    placePopup = window.L.popup({
-      closeButton: true, autoPan: true, maxWidth: 280, offset: [0, -4], className: 'place-popup-wrap'
-    }).setLatLng(latlng).setContent(popupNode);
-    map.openPopup(placePopup);
-    map.flyTo(latlng, 17, { duration: 0.7 });
+    /* 핀(아래) + 말풍선(위)을 한 오버레이로 올리고, 핀 아래 끝을 좌표에 맞춥니다(yAnchor 1). */
+    var content = el('div', { class: 'place-overlay' },
+      popupNode,
+      el('span', { class: 'place-pin', text: '🔍', attrs: { 'aria-hidden': 'true' } })
+    );
+    placeOverlay = new maps.CustomOverlay({
+      map: map,
+      position: pos,
+      content: content,
+      xAnchor: 0.5,
+      yAnchor: 1,
+      zIndex: 20,
+      clickable: true
+    });
+    try {
+      map.jump(pos, KAKAO_PLACE_LEVEL, { animate: { duration: 700 } });
+    } catch (err) { /* 이동 실패해도 핀·팝업은 표시 */ }
   }
 
   function selectPlace(id) {
@@ -1833,7 +2058,7 @@
   function addRestroomFromPlace(place) {
     if (!place) return;
     var guess = guessTypeFromPlace(place);
-    if (map) { try { map.closePopup(); } catch (e) { /* 무시 */ } }
+    removePlaceMarker();
     openAddRestroomModal({
       lat: place.lat,
       lng: place.lng,
@@ -2452,7 +2677,7 @@
           el('li', null, el('span', { text: '· 비밀번호 힌트 등 민감한 정보는 상가·매장 보안을 생각해 최소한만 적어 주세요. 실제 비밀번호는 적지 마세요.' })),
           el('li', null, el('span', { text: '· 리뷰는 익명으로 공개됩니다. 욕설·광고·허위 정보는 운영자가 삭제할 수 있어요.' })),
           el('li', null, el('span', { text: '· "내 위치"는 브라우저가 위치 권한을 허용한 경우에만 사용되며, 위치는 저장되지 않아요.' })),
-          el('li', null, el('span', { text: '· 지도 타일: © OpenStreetMap contributors' }))
+          el('li', null, el('span', { text: '· 지도: © Kakao · 카카오맵 JavaScript SDK (지도 위 로고·저작권 표시는 자동으로 나옵니다)' }))
         )
       ),
       el('div', { class: 'info-section' },
@@ -2651,7 +2876,13 @@
       var acc = pos.coords.accuracy || 0;
       state.userLocation = { lat: lat, lng: lng, accuracy: acc };
       drawUserLocation();
-      if (map) map.setView([lat, lng], Math.max(map.getZoom(), 16), { animate: true });
+      if (map && mapReady) {
+        try {
+          var maps = window.kakao.maps;
+          var targetLevel = Math.min(map.getLevel(), KAKAO_FOCUS_LEVEL);
+          map.jump(new maps.LatLng(lat, lng), targetLevel, { animate: true });
+        } catch (e) { /* 무시 */ }
+      }
       if (state.pickMode) placeTempMarker(lat, lng);
       renderAll();
       toast('현재 위치를 확인했어요. 이제 "가까운 순" 정렬을 쓸 수 있어요.', 'success');
@@ -2777,14 +3008,16 @@
     });
 
     /* 지도 버튼들 */
+    dom.zoomInBtn.addEventListener('click', function () { zoomMap(-1); });
+    dom.zoomOutBtn.addEventListener('click', function () { zoomMap(1); });
     dom.locateBtn.addEventListener('click', locateUser);
     dom.addBtn.addEventListener('click', startPickMode);
     dom.pickConfirm.addEventListener('click', function () {
-      if (!tempMarker) {
+      var p = getTempCoords();
+      if (!p) {
         toast('먼저 지도를 클릭해 위치를 지정해 주세요.', 'warn');
         return;
       }
-      var p = tempMarker.getLatLng();
       if (!isInKorea(p.lat, p.lng)) {
         toast('대한민국 범위의 위치만 등록할 수 있어요. 지도를 옮겨 다시 선택해 주세요.', 'warn', 4200);
         return;
@@ -2825,7 +3058,7 @@
       updateSheetPeek();
       renderModeBadge();
       if (map) {
-        setTimeout(function () { if (map) map.invalidateSize(); }, 60);
+        setTimeout(function () { if (map) map.relayout(); }, 60);
       }
     };
     window.addEventListener('resize', onResize);
@@ -2870,6 +3103,8 @@
       pickCancel: $('pickCancel'),
       addBtn: $('addBtn'),
       locateBtn: $('locateBtn'),
+      zoomInBtn: $('zoomInBtn'),
+      zoomOutBtn: $('zoomOutBtn'),
       modeBadge: $('modeBadge'),
       modeBadgeText: $('modeBadgeText'),
       infoBtn: $('infoBtn'),

@@ -348,7 +348,13 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 
 /* ---------- 핀 (지도 + 카드 공용) ---------- */
 
-.pin-wrap { background: transparent; border: none; }
+/* 카카오맵 CustomOverlay 내용이 되는 핀 래퍼 */
+.pin-wrap {
+  display: block; width: 38px; height: 38px;
+  background: transparent; border: none; outline: none;
+  cursor: pointer; user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
 
 .pin {
   display: inline-flex; align-items: center; justify-content: center;
@@ -381,19 +387,27 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   flex: 0 0 auto;
 }
 
-.leaflet-marker-icon.pin-wrap:hover .pin { transform: scale(1.08); }
-.leaflet-marker-icon.pin-wrap:hover .pin.pin--selected { transform: scale(1.18); }
+.pin-wrap:hover .pin { transform: scale(1.08); }
+.pin-wrap:hover .pin.pin--selected { transform: scale(1.18); }
+.pin-wrap:focus-visible .pin { box-shadow: 0 0 0 4px rgba(15, 157, 138, 0.45), 0 3px 10px rgba(15, 23, 42, 0.35); }
 
 /* 내 위치 마커 */
-.user-dot-wrap { background: transparent; border: none; }
 .user-dot {
+  display: block;
   width: 18px; height: 18px; border-radius: 50%;
   background: #2b7fff; border: 3px solid #fff;
   box-shadow: 0 0 0 6px rgba(43, 127, 255, 0.22), 0 2px 8px rgba(15, 23, 42, 0.3);
 }
 
-/* 임시(등록) 마커 */
-.temp-pin-wrap { background: transparent; border: none; }
+/* 임시(등록) 마커 — 끌어서 옮길 수 있음 */
+.temp-pin-wrap {
+  display: block; width: 42px; height: 42px;
+  background: transparent; border: none;
+  cursor: grab; touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.temp-pin-wrap.is-dragging { cursor: grabbing; }
+.temp-pin-wrap.is-dragging .temp-pin { transform: scale(1.06); }
 .temp-pin {
   display: inline-flex; align-items: center; justify-content: center;
   width: 42px; height: 42px; border-radius: 50%;
@@ -401,38 +415,35 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   border: 3px solid #fff;
   font-size: 19px; font-weight: 800;
   box-shadow: 0 0 0 5px rgba(15, 157, 138, 0.25), 0 4px 14px rgba(15, 23, 42, 0.35);
-  cursor: grab;
+  pointer-events: none;
+  transition: transform 0.12s ease;
 }
 
 /* ---------- 지도 영역 ---------- */
 
 .map-wrap { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; background: #dfe8ef; }
-#map { position: absolute; inset: 0; z-index: 1; }
-.leaflet-container { font-family: var(--font); background: #dfe8ef; }
+#map { position: absolute; inset: 0; z-index: 1; background: #dfe8ef; font-family: var(--font); }
 .map-wrap.is-picking #map { cursor: crosshair; }
 
-.leaflet-touch .leaflet-bar,
-.leaflet-bar {
-  border: none !important;
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: var(--shadow) !important;
+/* 지도 줌 컨트롤 (기존 Leaflet +/− 버튼과 같은 모양·자리) */
+.zoom-control {
+  position: absolute; left: 12px; top: 14px; z-index: 900;
+  display: flex; flex-direction: column;
+  border: 1px solid var(--line); border-radius: 11px; overflow: hidden;
+  background: #fff; box-shadow: var(--shadow);
 }
-.leaflet-bar a,
-.leaflet-bar a:hover {
-  width: 38px; height: 38px; line-height: 38px;
-  color: var(--ink);
-  border-bottom-color: var(--line);
-  font-weight: 700;
+.zoom-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 38px; height: 38px; padding: 0;
+  border: 0; background: #fff; color: var(--ink);
+  font-size: 18px; font-weight: 700; line-height: 1; cursor: pointer;
+  transition: background 0.15s;
 }
-.leaflet-bar a:last-child { border-bottom: none; }
-
-.leaflet-control-attribution {
-  font-size: 10px;
-  background: rgba(255, 255, 255, 0.82) !important;
-  padding: 2px 6px;
-  border-radius: 6px 0 0 0;
-}
+.zoom-btn + .zoom-btn { border-top: 1px solid var(--line); }
+.zoom-btn:hover:not(:disabled) { background: #f8fafc; }
+.zoom-btn:disabled { color: #cbd5e1; cursor: default; }
+.zoom-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.map-wrap.is-picking .zoom-control { display: none; }
 
 .map-fallback {
   position: absolute; inset: 0; z-index: 5;
@@ -910,6 +921,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   .detail-view { padding: 10px 14px 34px; }
 
   .map-legend { display: none; }
+  .zoom-control { left: 12px; top: 12px; }
   .locate-btn { top: 12px; right: 12px; height: 38px; padding: 0 11px; font-size: 12.5px; }
   .pick-banner { top: 58px; }
   .fab {
@@ -919,8 +931,6 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
     transition: bottom 0.28s cubic-bezier(0.2, 0.8, 0.2, 1), background 0.15s;
   }
   .toast-root { bottom: calc(var(--sheet-peek, var(--sheet-peek-default, 186px)) + 16px); width: calc(100vw - 24px); }
-
-  .leaflet-control-attribution { max-width: 70%; white-space: normal; text-align: right; }
 
   .modal-root { padding: 0; align-items: flex-end; }
   .modal-card {
@@ -955,7 +965,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 }
 .type-other-field .form-error:empty { display: none; }
 
-/* ---------- 지도에서 찾은 장소 (OpenStreetMap 검색) ---------- */
+/* ---------- 지도에서 찾은 장소 (장소 검색) ---------- */
 
 .place-section {
   display: flex; flex-direction: column; gap: 8px;
@@ -1025,8 +1035,8 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 .place-note { margin: 2px 0 0; font-size: 11px; line-height: 1.5; color: var(--muted); }
 .place-retry { margin-left: 4px; }
 
-/* 지도 위 검색 핀과 팝업 */
-.place-pin-wrap { background: transparent; border: none; }
+/* 지도 위 검색 핀과 말풍선 — 한 CustomOverlay 안에 세로로 쌓음(핀 아래 끝이 좌표) */
+.place-overlay { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .place-pin {
   display: inline-flex; align-items: center; justify-content: center;
   width: 38px; height: 38px;
@@ -1036,10 +1046,28 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
   font-size: 17px;
   box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
 }
-.place-popup-wrap .leaflet-popup-content-wrapper { border-radius: 14px; box-shadow: var(--shadow-strong); }
-.place-popup-wrap .leaflet-popup-content { margin: 12px 14px; }
-.place-popup { display: flex; flex-direction: column; gap: 4px; min-width: 180px; }
-.place-popup-name { font-size: 14px; font-weight: 800; color: var(--ink); }
+.place-popup {
+  position: relative;
+  display: flex; flex-direction: column; gap: 4px;
+  width: max-content; min-width: 180px; max-width: 260px;
+  padding: 12px 14px;
+  border-radius: 14px; background: #fff; border: 1px solid var(--line);
+  box-shadow: var(--shadow-strong);
+}
+.place-popup::after {
+  content: ''; position: absolute; left: 50%; bottom: -6px;
+  width: 11px; height: 11px; transform: translateX(-50%) rotate(45deg);
+  background: #fff; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
+}
+.place-popup-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.place-popup-name { font-size: 14px; font-weight: 800; color: var(--ink); line-height: 1.35; }
+.place-popup-close {
+  flex: 0 0 auto; width: 22px; height: 22px; margin: -2px -4px 0 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 7px; background: transparent; color: var(--muted);
+  font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.place-popup-close:hover { background: #f1f5f9; color: var(--ink); }
 .place-popup-addr { font-size: 12px; color: var(--muted); line-height: 1.45; }
 .place-popup-btn { margin-top: 6px; }
 
