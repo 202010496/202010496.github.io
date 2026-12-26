@@ -16,7 +16,7 @@
  * · 목록 조회(GET)는 기존처럼 Supabase REST 를 씁니다.
  * · 쓰기(등록·리뷰·신고)는 config.js 의 PUBLIC_SUBMIT_URL(Edge Function public-submit)로만 보냅니다.
  *   (DB의 anon INSERT 권한은 회수되어 있어 직접 INSERT 는 차단됩니다. 시간당 제한도 서버가 검사합니다.)
- * (초기 시드 15곳은 seed-data.js 에 있으며 DB에는 들어가지 않습니다.)
+ * (초기 시드 15곳은 2026-12-26 삭제되어 지금은 방문자가 등록한 화장실만 표시됩니다.)
  */
 (function () {
   'use strict';

@@ -21,7 +21,7 @@ window.APP_CONFIG = {
    * · REST API 키·네이티브 앱 키·클라이언트 시크릿 같은 비밀 키는 여기에 넣지 않습니다. (장소 검색은 Supabase Edge Function kakao-search 프록시 사용) */
   KAKAO_JS_KEY: 'd85b4bf46d888c9c40be41bb4961669d',
 
-  /* 지도 기본 중심 좌표 (초기 등록 15곳이 모여 있는 안산 중앙역·고잔역 주변 — 첫 로드 때 등록된 화장실이 한눈에 보이게 함) */
+  /* 지도 기본 중심 좌표 (안산 중앙역·고잔역 주변 — 첫 로드 때의 기본 지도 위치) */
   /* DEFAULT_ZOOM은 기존 Leaflet 줌 기준 값이며, 카카오맵 레벨(1=가장 가까움 ~ 14)로는 19 - zoom으로 변환합니다. (14 → 레벨 5) */
   DEFAULT_CENTER: [37.3155, 126.8335],
   DEFAULT_ZOOM: 14,
