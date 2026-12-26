@@ -32,10 +32,5 @@ window.APP_CONFIG = {
    *   (DB 테이블은 anon INSERT 권한이 없어 직접 INSERT 할 수 없습니다.)
    * · 서버가 시간당 한도를 검사하며 초과 시 HTTP 429 + 한국어 안내 메시지를 돌려줍니다.
    * · 공개 호출용 URL 이며 비밀값은 들어 있지 않습니다. */
-  PUBLIC_SUBMIT_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/public-submit',
-
-  /* 관리자 API — Supabase Edge Function (admin-api)
-   * · 관리자 비밀번호는 요청 헤더(x-admin-key)로만 보내며, 이 파일·localStorage·코드에는
-   *   저장하지 않습니다. (입력한 비밀번호는 관리자 모드가 열려 있는 동안 JS 메모리에만 보관) */
-  ADMIN_API_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/admin-api'
+  PUBLIC_SUBMIT_URL: 'https://vvpbntrgbttkvkkzofmh.supabase.co/functions/v1/public-submit'
 };

@@ -12,7 +12,6 @@
  *   addRestroom()   → 새 화장실 저장 후 저장된 레코드 반환
  *   addReview()     → 새 리뷰 저장 후 저장된 레코드 반환
  *   submitReport()  → 화장실·리뷰 신고 접수
- *   adminRequest()  → 관리자 API 호출 (관리자 키는 그때그때 인자로 받아 메모리에서만 씁니다)
  *
  * · 목록 조회(GET)는 기존처럼 Supabase REST 를 씁니다.
  * · 쓰기(등록·리뷰·신고)는 config.js 의 PUBLIC_SUBMIT_URL(Edge Function public-submit)로만 보냅니다.
@@ -56,7 +55,6 @@
   var SUPABASE_URL = typeof cfg.SUPABASE_URL === 'string' ? cfg.SUPABASE_URL.trim().replace(/\/+$/, '') : '';
   var SUPABASE_ANON_KEY = typeof cfg.SUPABASE_ANON_KEY === 'string' ? cfg.SUPABASE_ANON_KEY.trim() : '';
   var PUBLIC_SUBMIT_URL = typeof cfg.PUBLIC_SUBMIT_URL === 'string' ? cfg.PUBLIC_SUBMIT_URL.trim() : '';
-  var ADMIN_API_URL = typeof cfg.ADMIN_API_URL === 'string' ? cfg.ADMIN_API_URL.trim() : '';
   var MODE = (isValidHttpUrl(SUPABASE_URL) && SUPABASE_ANON_KEY) ? 'supabase' : 'local';
 
   function makeError(message, extra) {
@@ -67,7 +65,7 @@
     return err;
   }
 
-  /* 공개 제출(public-submit)·관리자 API(admin-api) 공통 POST 요청.
+  /* 공개 제출(public-submit) POST 요청.
    * · 2xx → JSON 데이터 반환
    * · 실패 → 서버가 보낸 한국어 message 를 err.message 로, err.status / err.retryAfterMinutes 를 붙여 throw */
   function postJson(url, payload, extraHeaders) {
@@ -519,15 +517,6 @@
     return Promise.resolve({ ok: true, id: rec.id });
   }
 
-  /* 관리자 API(admin-api) 호출 — 관리자 키는 헤더 x-admin-key 로만 보냅니다.
-   * 키는 인자로 받아 그 요청에만 쓰며 이 모듈 어디에도 저장하지 않습니다. */
-  function adminRequest(adminKey, payload) {
-    if (!adminKey) {
-      return Promise.reject(makeError('관리자 비밀번호를 입력해 주세요.', { code: 'invalid_input' }));
-    }
-    return postJson(ADMIN_API_URL, payload || {}, { 'x-admin-key': adminKey });
-  }
-
   window.RestroomStorage = {
     mode: MODE,
     isShared: MODE === 'supabase',
@@ -536,7 +525,6 @@
     getReviews: getReviews,
     addRestroom: addRestroom,
     addReview: addReview,
-    submitReport: submitReport,
-    adminRequest: adminRequest
+    submitReport: submitReport
   };
 })();

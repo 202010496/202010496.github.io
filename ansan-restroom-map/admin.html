@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer">
+  <title>관리자 모드 — 화장실 맵</title>
+  <meta name="theme-color" content="#0f9d8a">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230f9d8a'/%3E%3Ctext x='32' y='44' font-size='34' text-anchor='middle'%3E%F0%9F%9B%A1%3C/text%3E%3C/svg%3E">
+
+  <!-- Pretendard (실패 시 styles.css의 시스템 산세리프 폴백 사용) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="styles.css">
+  <!-- 관리자 전용 레이아웃 (메인 페이지 index.html은 이 파일을 불러오지 않습니다) -->
+  <link rel="stylesheet" href="admin.css">
+
+  <!-- 관리자 전용 스크립트 — 지도·방문자 앱 코드와 분리되어 있습니다. -->
+  <script defer src="admin.js"></script>
+</head>
+<body class="admin-body">
+  <header class="admin-topbar">
+    <div class="admin-brand">
+      <span class="admin-brand-icon" aria-hidden="true">🔒</span>
+      <div class="admin-brand-text">
+        <h1>관리자 모드</h1>
+        <p>화장실 맵 운영 관리</p>
+      </div>
+    </div>
+    <div class="admin-topbar-actions">
+      <button id="adminRefreshBtn" class="btn btn-ghost btn-sm" type="button" hidden>↻ 새로고침</button>
+      <button id="adminLogoutBtn" class="btn btn-ghost btn-sm" type="button" hidden>로그아웃</button>
+      <a class="admin-back-link" href="/">← 지도 돌아가기</a>
+    </div>
+  </header>
+
+  <main class="admin-main">
+    <!-- 로그인 화면 -->
+    <section id="adminLoginView" class="admin-login-card" aria-labelledby="adminLoginTitle">
+      <h2 id="adminLoginTitle">관리자 로그인</h2>
+      <p class="admin-login-desc">비밀번호를 입력하면 신고 내역·화장실·리뷰 관리 화면이 열립니다. 이 페이지는 운영자 전용이며 검색엔진에 노출되지 않습니다.</p>
+      <form id="adminLoginForm" novalidate>
+        <div class="form-field">
+          <label class="form-label" for="adminKeyInput">관리자 비밀번호</label>
+          <input id="adminKeyInput" class="form-input" type="password" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="관리자 비밀번호" aria-label="관리자 비밀번호" aria-describedby="adminLoginError adminLoginHelp">
+          <p id="adminLoginError" class="form-error" role="alert"></p>
+        </div>
+        <p id="adminLoginHelp" class="form-help">비밀번호는 이 화면이 열려 있는 동안 JS 메모리에만 보관되며, 브라우저 저장소(localStorage·sessionStorage)에는 저장하지 않습니다. 새로고침하거나 탭을 닫으면 폐기됩니다.</p>
+        <div class="form-actions">
+          <button id="adminLoginSubmit" type="submit" class="btn btn-primary">로그인</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- 로그인 후 관리 화면 -->
+    <section id="adminPanelView" class="admin-panel-view" aria-label="관리자 관리 화면" hidden>
+      <div class="admin-panel-card">
+        <div id="adminTabs" class="admin-tabs" role="tablist" aria-label="관리 영역"></div>
+        <div id="adminPanelBody" class="admin-panel-body" role="tabpanel"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript">관리자 페이지는 자바스크립트가 필요합니다. 브라우저 설정에서 자바스크립트를 켜 주세요.</div>
+  </noscript>
+</body>
+</html>
